@@ -19,7 +19,8 @@ end
 
 PluribusHive = PluribusHive or {
 	version = _G.PLURIBUS_SUITE_VERSION or "2.2.0",
-	latestKnownVersion = _G.PLURIBUS_SUITE_VERSION or "2.2.0",
+	releaseChannel = _G.PLURIBUS_RELEASE_CHANNEL or "release",
+	latestKnownVersion = (_G.PLURIBUS_IS_RELEASE ~= false) and (_G.PLURIBUS_SUITE_VERSION or "2.2.0") or nil,
 	initialized = false,
 	prefixRegistered = false,
 	handlers = {},
@@ -339,34 +340,74 @@ function PluribusHive:GetDB()
 	return db
 end
 
--- Compare semantic versions ("2.2.0" vs "2.1.0"): returns 1 if a>b, -1 if a<b, 0 if equal
+-- Detect pre-release SemVer tags ("2.3.0-alpha.1", "2.3.0-beta.2", etc.)
+function PluribusHive:IsPreReleaseVersion(ver)
+	if not ver or ver == "" then return false end
+	local s = tostring(ver):lower()
+	return s:find("%-alpha", 1) ~= nil
+		or s:find("%-beta", 1) ~= nil
+		or s:find("%-rc", 1) ~= nil
+		or s:find("%-dev", 1) ~= nil
+end
+
+-- Only official "release" builds may broadcast version strings over guild/party comms
+function PluribusHive:IsReleaseBuild()
+	if _G.PLURIBUS_IS_RELEASE == false then return false end
+	local ch = tostring(_G.PLURIBUS_RELEASE_CHANNEL or self.releaseChannel or "release"):lower()
+	if ch ~= "release" then return false end
+	return not self:IsPreReleaseVersion(self.version)
+end
+
+-- Returns version string to include in outbound Hive comms (empty string on alpha/beta)
+function PluribusHive:GetBroadcastVersion()
+	if not self:IsReleaseBuild() then return "" end
+	return tostring(self.version or "")
+end
+
+-- Compare semantic versions ("2.2.0" vs "2.3.0-beta.1" vs "2.3.0"): returns 1 if a>b, -1 if a<b, 0 if equal
 function PluribusHive:CompareVersions(a, b)
 	local function parse(v)
 		local s = tostring(v or "0.0.0"):gsub("^v", "")
 		local maj, min, pat = s:match("(%d+)%.?(%d*)%.?(%d*)")
-		return tonumber(maj) or 0, tonumber(min) or 0, tonumber(pat) or 0
+		local preTag, preNum = s:lower():match("%-(%a+)%.?(%d*)")
+		local rank = 3 -- release
+		if preTag == "alpha" or preTag == "dev" then
+			rank = 1
+		elseif preTag == "beta" or preTag == "rc" then
+			rank = 2
+		end
+		return tonumber(maj) or 0, tonumber(min) or 0, tonumber(pat) or 0, rank, tonumber(preNum) or 0
 	end
-	local a1, a2, a3 = parse(a)
-	local b1, b2, b3 = parse(b)
+	local a1, a2, a3, ar, an = parse(a)
+	local b1, b2, b3, br, bn = parse(b)
 	if a1 ~= b1 then return a1 > b1 and 1 or -1 end
 	if a2 ~= b2 then return a2 > b2 and 1 or -1 end
 	if a3 ~= b3 then return a3 > b3 and 1 or -1 end
+	if ar ~= br then return ar > br and 1 or -1 end
+	if an ~= bn then return an > bn and 1 or -1 end
 	return 0
 end
 
 function PluribusHive:GetLatestKnownVersion()
-	local best = self.version or "2.2.0"
-	if self.latestKnownVersion and self:CompareVersions(self.latestKnownVersion, best) > 0 then
-		best = self.latestKnownVersion
+	local best = nil
+	if self:IsReleaseBuild() and self.version and self.version ~= "" then
+		best = self.version
+	end
+	if self.latestKnownVersion and self.latestKnownVersion ~= "" and not self:IsPreReleaseVersion(self.latestKnownVersion) then
+		if not best or self:CompareVersions(self.latestKnownVersion, best) > 0 then
+			best = self.latestKnownVersion
+		end
 	end
 	local db = self:GetDB()
 	for _, p in pairs(db.knownPeers or {}) do
-		if p and p.version and self:CompareVersions(p.version, best) > 0 then
-			best = p.version
+		if p and p.version and p.version ~= "" and not self:IsPreReleaseVersion(p.version) then
+			if not best or self:CompareVersions(p.version, best) > 0 then
+				best = p.version
+			end
 		end
 	end
-	self.latestKnownVersion = best
-	return best
+	self.latestKnownVersion = best or self.version or "2.2.0"
+	return self.latestKnownVersion
 end
 
 function PluribusHive:RecordPeerVersion(rawName, version, meta)
@@ -376,7 +417,8 @@ function PluribusHive:RecordPeerVersion(rawName, version, meta)
 	local now = time()
 	local db = self:GetDB()
 	local prev = db.knownPeers[cKey] or {}
-	local ver = (version and version ~= "") and tostring(version) or prev.version
+	local incomingVer = (version and version ~= "") and tostring(version) or nil
+	local ver = incomingVer or prev.version
 	db.knownPeers[cKey] = {
 		name = norm,
 		version = ver,
@@ -385,8 +427,13 @@ function PluribusHive:RecordPeerVersion(rawName, version, meta)
 		zone = (meta and meta.zone) or prev.zone,
 		lastSeen = now,
 	}
-	if ver and self:CompareVersions(ver, self.latestKnownVersion or self.version) > 0 then
-		self.latestKnownVersion = ver
+	-- Never let an alpha/beta pre-release version become the guild-wide latestKnownVersion
+	if ver and ver ~= "" and not self:IsPreReleaseVersion(ver) then
+		local baseline = (self.latestKnownVersion and not self:IsPreReleaseVersion(self.latestKnownVersion))
+			and self.latestKnownVersion or nil
+		if not baseline or self:CompareVersions(ver, baseline) > 0 then
+			self.latestKnownVersion = ver
+		end
 	end
 end
 
@@ -667,8 +714,9 @@ function PluribusHive:SendHeartbeat(requestFullSync)
 			inInst = 1
 		end
 	end
+	local broadcastVer = self:GetBroadcastVersion()
 	local body = string.format("%s|%d|%s|%d|%.3f|%.3f|%s|%s|%d|%d",
-		cls, lvl, zone:gsub("|", " "), mapID, x, y, role, self.version, requestFullSync and 1 or 0, inInst)
+		cls, lvl, zone:gsub("|", " "), mapID, x, y, role, broadcastVer, requestFullSync and 1 or 0, inInst)
 	if inGuild then
 		self:Send("PING", body, "GUILD", nil, true)
 	end
@@ -685,7 +733,7 @@ function PluribusHive:RequestFullGuildSync()
 	end
 	self:EnsurePrefixRegistered()
 	self:SendHeartbeat(true)
-	self:Send("SYNC_REQ", self.version, "GUILD", nil, true)
+	self:Send("SYNC_REQ", self:GetBroadcastVersion(), "GUILD", nil, true)
 end
 
 function PluribusHive:RequestVersionCheck()
@@ -695,8 +743,8 @@ function PluribusHive:RequestVersionCheck()
 		pcall(GuildRoster)
 	end
 	self:EnsurePrefixRegistered()
-	if IsInGuild and IsInGuild() then
-		self:Send("VER_REQ", self.version, "GUILD", nil, true)
+	if self:IsReleaseBuild() and IsInGuild and IsInGuild() then
+		self:Send("VER_REQ", self:GetBroadcastVersion(), "GUILD", nil, true)
 	end
 	self:SendHeartbeat(false)
 end
@@ -914,10 +962,11 @@ function PluribusHive:GetNetworkHealth()
 	local lastSyncAge = (lastActivity > 0) and math.max(0, now - lastActivity) or nil
 
 	local latestVer = self:GetLatestKnownVersion()
-	local isSelfOutdated = self:CompareVersions(self.version, latestVer) < 0
+	local isSelfOutdated = self:IsReleaseBuild() and latestVer and (self:CompareVersions(self.version, latestVer) < 0) or false
 	local outdatedPeers = 0
 	for _, m in ipairs(members) do
-		if not m.isSelf and m.version and self:CompareVersions(m.version, latestVer) < 0 then
+		if not m.isSelf and m.version and m.version ~= "" and not self:IsPreReleaseVersion(m.version)
+			and self:CompareVersions(m.version, latestVer) < 0 then
 			outdatedPeers = outdatedPeers + 1
 		end
 	end
@@ -1064,8 +1113,10 @@ function PluribusHive:ForcePeerDiscovery()
 	local inGuild = IsInGuild and IsInGuild() or false
 	self:SendHeartbeat(true)
 	if inGuild then
-		self:Send("VER_REQ", self.version, "GUILD", nil, true)
-		self:Send("SYNC_REQ", self.version, "GUILD", nil, true)
+		if self:IsReleaseBuild() then
+			self:Send("VER_REQ", self:GetBroadcastVersion(), "GUILD", nil, true)
+		end
+		self:Send("SYNC_REQ", self:GetBroadcastVersion(), "GUILD", nil, true)
 	end
 	local members = self:GetOnlineMembers()
 	local stats = self.stats or {}
@@ -1090,7 +1141,7 @@ function PluribusHive:Initialize()
 	self:RegisterHandler("PING", function(sender, body)
 		local cls, lvl, zone, mapID, x, y, role, ver, wantsSync, inInst =
 			body:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|?([^|]*)|?(.*)$")
-		local peerVer = (ver and ver ~= "") and ver or "2.0.0"
+		local peerVer = (ver and ver ~= "") and ver or nil
 		local cKey = self:CanonicalKey(sender)
 		if cKey == "" then return end
 		self.members[cKey] = {
@@ -1119,8 +1170,10 @@ function PluribusHive:Initialize()
 		if peerVer and peerVer ~= "" then
 			self:RecordPeerVersion(sender, peerVer)
 		end
-		-- Reply promptly with our current version & status
-		self:SendHeartbeat(false)
+		-- Only broadcast our version reply if running an official release build
+		if self:IsReleaseBuild() then
+			self:SendHeartbeat(false)
+		end
 	end)
 
 	self:RegisterHandler("SYNC_REQ", function(sender, peerVer)
@@ -1156,12 +1209,16 @@ function PluribusHive:Initialize()
 			if C_Timer and C_Timer.After then
 				C_Timer.After(3, function()
 					PluribusHive:RequestFullGuildSync()
-					PluribusHive:Send("VER_REQ", PluribusHive.version, "GUILD", nil, true)
+					if PluribusHive:IsReleaseBuild() then
+						PluribusHive:Send("VER_REQ", PluribusHive:GetBroadcastVersion(), "GUILD", nil, true)
+					end
 				end)
 				C_Timer.After(12, function()
 					if IsInGuild and IsInGuild() then
 						PluribusHive:SendHeartbeat(false)
-						PluribusHive:Send("VER_REQ", PluribusHive.version, "GUILD", nil, true)
+						if PluribusHive:IsReleaseBuild() then
+							PluribusHive:Send("VER_REQ", PluribusHive:GetBroadcastVersion(), "GUILD", nil, true)
+						end
 					end
 				end)
 			end
@@ -1172,7 +1229,9 @@ function PluribusHive:Initialize()
 				PluribusHive._guildDiscoverySent = true
 				PluribusHive:EnsurePrefixRegistered()
 				PluribusHive:RequestFullGuildSync()
-				PluribusHive:Send("VER_REQ", PluribusHive.version, "GUILD", nil, true)
+				if PluribusHive:IsReleaseBuild() then
+					PluribusHive:Send("VER_REQ", PluribusHive:GetBroadcastVersion(), "GUILD", nil, true)
+				end
 			end
 			if _G.PluribusMessaging then
 				pcall(function() _G.PluribusMessaging:Publish("HIVE_ROSTER_UPDATED") end)

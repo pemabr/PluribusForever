@@ -161,7 +161,35 @@ def detect_gpu_accelerator() -> str:
 
 
 def _pip_install(args: Sequence[str], log_fn: Callable[[str], None]) -> bool:
-    cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *args]
+    cmd: Optional[List[str]] = None
+    if _has_module("pip"):
+        cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *args]
+    else:
+        uv_bin = shutil.which("uv")
+        if uv_bin:
+            cmd = [uv_bin, "pip", "install", "--python", sys.executable, *args]
+        else:
+            # Try bootstrapping pip once via ensurepip (no-op if venv lacks ensurepip)
+            try:
+                ep = subprocess.run(
+                    [sys.executable, "-m", "ensurepip", "--upgrade"],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+                if ep.returncode == 0 and _has_module("pip"):
+                    cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *args]
+            except Exception:
+                pass
+
+    if cmd is None:
+        log_fn(
+            f"[Setup] Hinweis: Weder 'pip' noch 'uv' in dieser Python-Umgebung verfügbar — "
+            f"optionales Paket ({' '.join(args)}) übersprungen."
+        )
+        return False
+
     try:
         log_fn(f"[Setup] Installiere Python-Paket: {' '.join(args)} ...")
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
@@ -172,7 +200,7 @@ def _pip_install(args: Sequence[str], log_fn: Callable[[str], None]) -> bool:
         log_fn(f"[Setup] Hinweis: Konnte {' '.join(args)} nicht installieren ({' | '.join(err_tail)})")
         return False
     except Exception as exc:
-        log_fn(f"[Setup] Hinweis: pip-Installation übersprungen ({exc})")
+        log_fn(f"[Setup] Hinweis: Paket-Installation übersprungen ({exc})")
         return False
 
 

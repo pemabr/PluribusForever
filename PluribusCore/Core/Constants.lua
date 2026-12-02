@@ -2,6 +2,8 @@
 -- Global constants used throughout the suite
 
 PLURIBUS_SUITE_VERSION = "2.2.0"
+PLURIBUS_RELEASE_CHANNEL = "release" -- "alpha" | "beta" | "release"
+PLURIBUS_IS_RELEASE = (PLURIBUS_RELEASE_CHANNEL == "release")
 PLURIBUS_SUITE_NAME = "Pluribus Suite"
 PLURIBUS_CORE_NAME = "PluribusCore"
 

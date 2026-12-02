@@ -1,0 +1,91 @@
+name: Gemini Issue Triage & Auto-Dispatch
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: pluribus-gemini-triage-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    # Skip comments written by bots to prevent infinite loops
+    if: >-
+      github.event_name == 'issues' ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request == null &&
+       github.event.comment.user.type != 'Bot' &&
+       !contains(github.event.comment.body, '<!-- pluribus-gemini-agent -->'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: scripts/gemini-agent/package.json
+
+      - name: Install Gemini Agent dependencies
+        run: npm install --prefix scripts/gemini-agent --no-audit --no-fund
+
+      - name: Load persistent Gemini token budget ledger
+        run: |
+          mkdir -p .ai-state
+          if git ls-remote --exit-code --heads origin pluribus-ai-state >/dev/null 2>&1; then
+            git fetch origin pluribus-ai-state:refs/remotes/origin/pluribus-ai-state --depth=1
+            git show origin/pluribus-ai-state:budget.json > .ai-state/budget.json 2>/dev/null || true
+          fi
+
+      - name: Triage issue, apply labels, ask missing info or dispatch solver
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_AUTHOR_TYPE: ${{ github.event.comment.user.type || '' }}
+          COMMENT_BODY: ${{ github.event.comment.body || '' }}
+          BUDGET_STATE_FILE: ${{ github.workspace }}/.ai-state/budget.json
+          GEMINI_LITE_MODEL: ${{ vars.GEMINI_LITE_MODEL || '' }}
+          GEMINI_STD_MODEL: ${{ vars.GEMINI_STD_MODEL || '' }}
+          GEMINI_DEEP_MODEL: ${{ vars.GEMINI_DEEP_MODEL || '' }}
+          GEMINI_MODEL_TIERS_JSON: ${{ vars.GEMINI_MODEL_TIERS_JSON || '' }}
+        run: node scripts/gemini-agent/triage.mjs
+
+      - name: Persist updated Gemini token budget ledger
+        if: always() && hashFiles('.ai-state/budget.json') != ''
+        run: |
+          git config user.name "pluribus-gemini-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          STATE_DIR=$(mktemp -d)
+          cp .ai-state/budget.json "$STATE_DIR/budget.json"
+          if git ls-remote --exit-code --heads origin pluribus-ai-state >/dev/null 2>&1; then
+            git fetch origin pluribus-ai-state --depth=1
+            git worktree add "$STATE_DIR/wt" origin/pluribus-ai-state --detach
+          else
+            git worktree add --orphan -b pluribus-ai-state "$STATE_DIR/wt"
+          fi
+          cp "$STATE_DIR/budget.json" "$STATE_DIR/wt/budget.json"
+          cd "$STATE_DIR/wt"
+          git add budget.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(budget): update Gemini free-tier token ledger"
+            git push origin HEAD:refs/heads/pluribus-ai-state || (git fetch origin pluribus-ai-state --depth=1 && git push --force-with-lease origin HEAD:refs/heads/pluribus-ai-state)
+          fi
+          cd "${{ github.workspace }}"
+          git worktree remove --force "$STATE_DIR/wt" || true

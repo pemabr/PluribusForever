@@ -327,6 +327,16 @@ def is_excluded_non_forever_entry(
 
     return False
 
+
+def is_forbidden_entity(entity_id: int, name: str = "", kind: str = "entity") -> bool:
+    """2-arg compatibility filter for datadump_importer.merge_dumps_into_db(is_forbidden_fn=...)."""
+    try:
+        eid = int(entity_id)
+    except (TypeError, ValueError):
+        eid = 0
+    return is_excluded_non_forever_entry(kind, eid, name or "", from_classic_fallback=False)
+
+
 QUALITY_NAME_TO_INT = {
     "poor": 0,
     "common": 1,
@@ -1953,13 +1963,13 @@ class CascStorage:
             self.reporter.log(msg)
 
     def open(self, wanted_hashes: Set[int], wanted_fdids: Set[int]) -> bool:
-        if not self._parse_build_info():
+        if not self.build_key and not self._parse_build_info():
             return False
-        if not self._parse_build_config():
+        if not self.encoding_ekey and not self._parse_build_config():
             return False
-        if not self._load_indices():
+        if not self.index_map and not self._load_indices():
             return False
-        if not self._load_encoding():
+        if not self._enc_page_keys and not self._load_encoding():
             return False
         if not self._load_root(wanted_hashes, wanted_fdids):
             return False
@@ -2092,8 +2102,8 @@ class CascStorage:
                     self.index_map[key9] = (archive_id, archive_off, enc_size)
                     total_entries += 1
                 epos += entry_size
-        self._log(f"[CASC] Loaded {len(best_per_bucket)} index buckets ({total_entries:,} entries).")
-        return total_entries > 0
+        self._log(f"[CASC] Loaded {len(best_per_bucket)} index buckets ({len(self.index_map):,} entries).")
+        return len(self.index_map) > 0
 
     def read_by_ekey(self, ekey: bytes) -> Optional[bytes]:
         loc = self.index_map.get(ekey[:9])

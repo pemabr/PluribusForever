@@ -1,0 +1,127 @@
+name: Gemini Autonomous Issue Solver & Auto-Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Specific GitHub issue number to solve (leave empty to pick highest-priority queued issue)"
+        required: false
+        default: ""
+      promote_channel:
+        description: "Optional: promote current build channel without solving an issue (e.g. alpha -> beta -> release)"
+        required: false
+        type: choice
+        default: ""
+        options:
+          - ""
+          - "alpha"
+          - "beta"
+          - "release"
+  schedule:
+    # Regular autonomous queue worker every 2 hours + dedicated Pacific Time end-of-day quota sweeps
+    # (04:30 & 05:30 UTC = 20:30 & 21:30 PST / 21:30 & 22:30 PDT, ~2-3h before PT midnight reset)
+    - cron: "15 */2 * * *"
+    - cron: "30 4,5 * * *"
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: pluribus-gemini-autonomous-solver
+  cancel-in-progress: false
+
+jobs:
+  solve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: scripts/gemini-agent/package.json
+
+      - name: Install Gemini Agent dependencies
+        run: npm install --prefix scripts/gemini-agent --no-audit --no-fund
+
+      - name: Load persistent Gemini token budget ledger
+        run: |
+          mkdir -p .ai-state
+          if git ls-remote --exit-code --heads origin pluribus-ai-state >/dev/null 2>&1; then
+            git fetch origin pluribus-ai-state:refs/remotes/origin/pluribus-ai-state --depth=1
+            git show origin/pluribus-ai-state:budget.json > .ai-state/budget.json 2>/dev/null || true
+          fi
+
+      - name: Solve highest-priority issue (or promote release channel / run end-of-day audit)
+        id: solver
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REPO_ROOT: ${{ github.workspace }}
+          ISSUE_NUMBER: ${{ github.event.inputs.issue_number || '' }}
+          PROMOTE_CHANNEL: ${{ github.event.inputs.promote_channel || '' }}
+          BUDGET_STATE_FILE: ${{ github.workspace }}/.ai-state/budget.json
+          GEMINI_LITE_MODEL: ${{ vars.GEMINI_LITE_MODEL || '' }}
+          GEMINI_STD_MODEL: ${{ vars.GEMINI_STD_MODEL || '' }}
+          GEMINI_DEEP_MODEL: ${{ vars.GEMINI_DEEP_MODEL || '' }}
+          GEMINI_MODEL_TIERS_JSON: ${{ vars.GEMINI_MODEL_TIERS_JSON || '' }}
+        run: node scripts/gemini-agent/solve.mjs
+
+      - name: Commit, tag, push verified fix, sync new_navmesh, and trigger release pipeline
+        if: steps.solver.outputs.solved == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.solver.outputs.tag }}
+          RELEASE_CHANNEL: ${{ steps.solver.outputs.channel }}
+          COMMIT_MSG: ${{ steps.solver.outputs.commit_message }}
+        run: |
+          git config user.name "pluribus-gemini-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Stage ONLY addon directories and tools (never .ai-state or workflows)
+          git add Pluribus* tools/ 2>/dev/null || git add Pluribus*
+          if git diff --cached --quiet; then
+            echo "No staged changes to commit."
+            exit 0
+          fi
+
+          git commit -m "$COMMIT_MSG"
+          git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG ($RELEASE_CHANNEL): $COMMIT_MSG"
+          git push origin HEAD
+          git push origin "$RELEASE_TAG"
+
+          # Trigger CurseForge & GitHub release workflow (alpha/beta auto-deploy; stable release awaits your approval!)
+          gh workflow run release-curseforge.yml --ref "$RELEASE_TAG" -f tag="$RELEASE_TAG"
+
+      - name: Persist updated Gemini token budget ledger
+        if: always() && hashFiles('.ai-state/budget.json') != ''
+        run: |
+          git config user.name "pluribus-gemini-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          STATE_DIR=$(mktemp -d)
+          cp .ai-state/budget.json "$STATE_DIR/budget.json"
+          if git ls-remote --exit-code --heads origin pluribus-ai-state >/dev/null 2>&1; then
+            git fetch origin pluribus-ai-state --depth=1
+            git worktree add "$STATE_DIR/wt" origin/pluribus-ai-state --detach
+          else
+            git worktree add --orphan -b pluribus-ai-state "$STATE_DIR/wt"
+          fi
+          cp "$STATE_DIR/budget.json" "$STATE_DIR/wt/budget.json"
+          cd "$STATE_DIR/wt"
+          git add budget.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(budget): update Gemini free-tier token ledger"
+            git push origin HEAD:refs/heads/pluribus-ai-state || (git fetch origin pluribus-ai-state --depth=1 && git push --force-with-lease origin HEAD:refs/heads/pluribus-ai-state)
+          fi
+          cd "${{ github.workspace }}"
+          git worktree remove --force "$STATE_DIR/wt" || true
