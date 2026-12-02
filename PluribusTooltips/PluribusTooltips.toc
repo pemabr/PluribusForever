@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: |cff00ccffPluribus|r Tooltips
+## Notes: Entity Tips (idTip item/spell/NPC/quest IDs), Quest-NPC learner, AH/Alt-Bag/Gear/AtlasLoot tooltip enrichment (/idtip). Disable independently if Blizzard changes GameTooltip APIs.
+## Author: Pluribus Suite Team
+## Version: 2.2.0
+## Dependencies: PluribusCore
+## OptionalDeps: PluribusDB
+## X-Category: Tooltip
+## X-License: MIT
+
+Modules\HiveTooltips.lua
+Init.lua

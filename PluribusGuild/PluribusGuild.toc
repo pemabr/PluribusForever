@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: |cff00ccffPluribus|r Guild & LFG
+## Notes: Guild Roster Manager (GRM: alt linking, join/leave chronicle, inactivity tracker & calendar /grm) and Smart Guild LFG Board.
+## Author: Pluribus Suite Team
+## Version: 2.2.0
+## Dependencies: PluribusCore
+## X-Category: Guild
+## X-License: MIT
+
+Modules\HiveGRM.lua
+Modules\HiveLFG.lua
+Init.lua

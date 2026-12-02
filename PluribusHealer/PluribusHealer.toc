@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: |cff00ccffPluribus|r Healer
+## Notes: HealBot click-casting raid frames, Decursive 1-click cleanse & Line-of-Sight alerts (/healbot, /decursive). Disable independently if a WoW patch changes healing APIs.
+## Author: Pluribus Suite Team
+## Version: 2.2.0
+## Dependencies: PluribusCore
+## X-Category: Healing
+## X-License: MIT
+
+Modules\HiveHealBot.lua
+Init.lua
