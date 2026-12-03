@@ -73,7 +73,7 @@ local ADDON_LAUNCHERS = {
 	HiveRestocker     = function() if _G.PluribusHiveRestocker and _G.PluribusHiveRestocker.Toggle then _G.PluribusHiveRestocker:Toggle("restocker") end end,
 	HiveForever       = function() if _G.PluribusHiveForever and _G.PluribusHiveForever.Toggle then _G.PluribusHiveForever:Toggle() end end,
 	HiveCodex         = function() if _G.PluribusCodex and _G.PluribusCodex.Toggle then _G.PluribusCodex:Toggle() end end,
-	HiveAuctionator   = function() PluribusMainFrame:OpenToTab("Market & Tools") end,
+	HiveMarket        = function() PluribusMainFrame:OpenToTab("Market & Tools") end,
 	PluribusDB        = function() if _G.PluribusSettingsPanel and _G.PluribusSettingsPanel.Open then _G.PluribusSettingsPanel:Open("Modules & Data") end end,
 }
 

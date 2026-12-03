@@ -1,6 +1,6 @@
 -- ============================================================================
--- Pluribus Loot Vault (HiveAtlasLoot) — Classic Loot Atlas, Wishlists & Drop Browser
--- Credits & Community Inspiration: AtlasLootClassic (by Lag & Daviesh)
+-- Pluribus Loot Vault — Classic Loot Browser, Wishlists & Drop Sources
+-- Original clean-room implementation for the Pluribus Suite (GPLv3 License).
 --   * All Classic/1.60.1 Dungeons, Raids, World Bosses, Tier Sets/Collections, PvP, Factions & Crafting
 --   * Dynamic Guild/Server Custom Drop Enrichment from PluribusHiveNetworkDB & PluribusDB
 --   * Multi-List Favourites / Wishlists with Notes, Import/Export & Drop/Roll Alerts
@@ -1242,8 +1242,8 @@ function PluribusHiveAtlasLoot:RenderLootRow(parent, y, rowW, idx, entry, isWish
 		if button == "RightButton" then
 			if (isSearchMode or isWishlistMode) and entry.moduleKey and entry.moduleKey ~= "learned" then
 				PluribusHiveAtlasLoot:OpenToItem(itemID)
-			elseif _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.OpenShoppingForItem and _G.AuctionFrame and _G.AuctionFrame:IsShown() then
-				_G.PluribusHiveAuctionator:OpenShoppingForItem(name)
+			elseif _G.PluribusMarket and _G.PluribusMarket.OpenShoppingForItem and _G.AuctionFrame and _G.AuctionFrame:IsShown() then
+				_G.PluribusMarket:OpenShoppingForItem(name)
 			else
 				PluribusHiveAtlasLoot:ToggleWishlistItem(itemID, nil, {
 					fallbackName = name,

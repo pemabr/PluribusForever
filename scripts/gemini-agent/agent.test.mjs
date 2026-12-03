@@ -349,5 +349,38 @@ test("Multi-project CurseForge routing resolves TOC, curseforge-projects.json, a
     ]
   );
 
+  // Single merged CurseForge project mode (CurseForge "Merge Projects" policy)
+  const singleMap = resolveCurseForgeProjectMap(tmp, { CURSEFORGE_PROJECT_ID: "555555" });
+  delete singleMap.PluribusCore;
+  delete singleMap.PluribusNavigation;
+  delete singleMap.PluribusDB;
+  const singlePlan = buildCurseForgeUploadPlan({
+    meta: {
+      tag: "v2.3.0-beta.1",
+      channel: "beta",
+      suiteZip: "PluribusSuite-v2.3.0-beta.1.zip",
+      targetAddons: ["PluribusNavigation"],
+      addonZips: { PluribusNavigation: "PluribusNavigation-v2.3.0-beta.1.zip" },
+    },
+    projectMap: singleMap,
+  });
+  assert.equal(singlePlan.plan.length, 1);
+  assert.equal(singlePlan.plan[0].addon, "PluribusSuite");
+  assert.equal(singlePlan.plan[0].projectId, "555555");
+
+  // Optional standalone variant files attached to the SAME merged project
+  const variantPlan = buildCurseForgeUploadPlan({
+    meta: {
+      tag: "v2.3.0-beta.1",
+      channel: "beta",
+      suiteZip: "PluribusSuite-v2.3.0-beta.1.zip",
+      targetAddons: ["PluribusNavigation"],
+      addonZips: { PluribusNavigation: "PluribusNavigation-v2.3.0-beta.1.zip" },
+    },
+    projectMap: { ...singleMap, _uploadStandaloneVariants: true },
+  });
+  assert.equal(variantPlan.plan.length, 2);
+  assert.equal(variantPlan.plan[1].projectId, "555555");
+
   fs.rmSync(tmp, { recursive: true, force: true });
 });

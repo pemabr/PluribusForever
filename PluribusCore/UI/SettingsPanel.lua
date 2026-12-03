@@ -894,14 +894,14 @@ function PluribusSettingsPanel:ShowCategory(shell, category)
 		end
 
 		y = y - 8
-		local ahHdr = UI:CreateLabel(c, "|cff38bdf8Auctionator & Auktionshaus|r", 1, 1, 1, "GameFontNormal")
+		local ahHdr = UI:CreateLabel(c, "|cff38bdf8Pluribus Market & Auktionshaus|r", 1, 1, 1, "GameFontNormal")
 		ahHdr:SetPoint("TOPLEFT", c, "TOPLEFT", 4, y)
 		y = y - 22
 
-		local auc = _G.PluribusHiveAuctionator
+		local auc = _G.PluribusMarket
 		local adb = auc and auc.GetDB and auc:GetDB() or nil
 		if not adb then
-			local errL = UI:CreateLabel(c, "|cfff87171Auctionator-Modul ist noch nicht initialisiert.|r")
+			local errL = UI:CreateLabel(c, "|cfff87171Pluribus Market-Modul ist noch nicht initialisiert.|r")
 			errL:SetPoint("TOPLEFT", c, "TOPLEFT", 6, y)
 			y = y - 28
 		else
@@ -989,7 +989,7 @@ function PluribusSettingsPanel:ShowCategory(shell, category)
 
 			local clearHistBtn = UI:CreateButton(c, "Gespeicherte Preishistorie zurücksetzen", 250, 24, function()
 				auc:ClearPriceHistory()
-				UI:ShowNotification("|cff4ade80Auctionator-Preishistorie wurde geleert.|r", 2.5)
+				UI:ShowNotification("|cff4ade80Pluribus Market-Preishistorie wurde geleert.|r", 2.5)
 			end)
 			clearHistBtn:SetPoint("TOPLEFT", c, "TOPLEFT", 2, y - 4)
 			y = y - 36
@@ -1790,7 +1790,7 @@ function PluribusSettingsPanel:CreateSettingsFrame(parent)
 end
 
 local CATEGORY_ALIASES = {
-	["Auctionator & AH"]      = "Wirtschaft, AH & Steuer",
+	["Pluribus Market & AH"]  = "Wirtschaft, AH & Steuer",
 	["Guild Tax & Finanzamt"] = "Wirtschaft, AH & Steuer",
 	["AtlasLoot & Drops"]     = "Loot, Codex & AtlasLoot",
 	["Codex & Attunements"]   = "Loot, Codex & AtlasLoot",

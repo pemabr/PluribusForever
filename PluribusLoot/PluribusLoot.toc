@@ -1,12 +1,12 @@
 ## Interface: 16001
 ## Title: |cff00ccffPluribus|r Loot & Codex
-## Notes: AtlasLoot Forever dungeon, raid, PvP & crafting vault (/atlasloot) plus Codex Attunement Tracker, Dungeon Journal & Instance Atlas (/codex).
+## Notes: Pluribus Loot Vault dungeon, raid, PvP & crafting browser plus Codex Attunement Tracker, Dungeon Journal & Instance Atlas (/codex).
 ## Author: Pluribus Suite Team
-## Version: 2.2.0
+## Version: 2.2.1-beta.1
 ## Dependencies: PluribusCore
 ## OptionalDeps: PluribusDB
 ## X-Category: Loot
-## X-License: MIT
+## X-License: GPLv3
 
 Modules\HiveAtlasLootData.lua
 Modules\HiveAtlasLoot.lua

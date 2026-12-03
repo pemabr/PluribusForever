@@ -37,22 +37,30 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
       - name: Ensure zip utility is available
         run: command -v zip >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y zip)
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: scripts/gemini-agent/package.json
 
-      - name: Install Gemini Agent dependencies
-        run: npm install --prefix scripts/gemini-agent --no-audit --no-fund
+      - name: Install Gemini Agent & WoW Simulator dependencies
+        run: |
+          npm install --no-audit --no-fund
+          npm install --prefix scripts/gemini-agent --no-audit --no-fund
+
+      - name: Run CurseForge Policy & Moderation Compliance Audit
+        run: npm run test:curseforge
+
+      - name: Run Headless WoW 1.60.1 API Simulator & Combat Lockdown Stress Test
+        run: npm run test:wow
 
       - name: Load persistent Gemini token budget ledger
         run: |
@@ -74,7 +82,7 @@ jobs:
         run: node scripts/gemini-agent/curseforge-upload.mjs --package-only
 
       - name: Upload packaged release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: pluribus-dist-${{ steps.pkg.outputs.tag }}
           path: dist-release/
@@ -126,25 +134,26 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Download packaged release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: pluribus-dist-${{ needs.prepare.outputs.tag }}
           path: dist-release
 
-      - name: Route & upload each changed addon ZIP to its CurseForge project (${{ needs.prepare.outputs.channel }})
+      - name: Upload packaged release to CurseForge (${{ needs.prepare.outputs.channel }})
         env:
           CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID || '' }}
+          CURSEFORGE_UPLOAD_STANDALONE_FILES: ${{ vars.CURSEFORGE_UPLOAD_STANDALONE_FILES || 'false' }}
           CURSEFORGE_PROJECTS_JSON: ${{ vars.CURSEFORGE_PROJECTS_JSON || '' }}
           CURSEFORGE_SUBADDON_IDS_JSON: ${{ vars.CURSEFORGE_SUBADDON_IDS_JSON || '' }}
-          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID || '' }}
           CURSEFORGE_GAME_VERSION_IDS: ${{ vars.CURSEFORGE_GAME_VERSION_IDS || '' }}
           CURSEFORGE_GAME_VERSION_NAME: ${{ vars.CURSEFORGE_GAME_VERSION_NAME || '' }}
           REPO_ROOT: ${{ github.workspace }}
@@ -176,25 +185,26 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Download packaged release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: pluribus-dist-${{ needs.prepare.outputs.tag }}
           path: dist-release
 
-      - name: Route & upload each addon ZIP to its CurseForge project (release)
+      - name: Upload packaged stable release to CurseForge (release)
         env:
           CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID || '' }}
+          CURSEFORGE_UPLOAD_STANDALONE_FILES: ${{ vars.CURSEFORGE_UPLOAD_STANDALONE_FILES || 'false' }}
           CURSEFORGE_PROJECTS_JSON: ${{ vars.CURSEFORGE_PROJECTS_JSON || '' }}
           CURSEFORGE_SUBADDON_IDS_JSON: ${{ vars.CURSEFORGE_SUBADDON_IDS_JSON || '' }}
-          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID || '' }}
           CURSEFORGE_GAME_VERSION_IDS: ${{ vars.CURSEFORGE_GAME_VERSION_IDS || '' }}
           CURSEFORGE_GAME_VERSION_NAME: ${{ vars.CURSEFORGE_GAME_VERSION_NAME || '' }}
           REPO_ROOT: ${{ github.workspace }}

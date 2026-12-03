@@ -20,7 +20,7 @@ local QUICK_OPENERS = {
 	HiveRestocker     = function() if _G.PluribusHiveRestocker and _G.PluribusHiveRestocker.Toggle then _G.PluribusHiveRestocker:Toggle("restocker") end end,
 	HiveForever       = function() if _G.PluribusHiveForever and _G.PluribusHiveForever.Toggle then _G.PluribusHiveForever:Toggle() end end,
 	HiveCodex         = function() if _G.PluribusCodex and _G.PluribusCodex.Toggle then _G.PluribusCodex:Toggle() end end,
-	HiveAuctionator   = function() if _G.PluribusMainFrame then _G.PluribusMainFrame:OpenToTab("Market & Tools") end end,
+	HiveMarket        = function() if _G.PluribusMainFrame then _G.PluribusMainFrame:OpenToTab("Market & Tools") end end,
 	PluribusDB        = function() if _G.PluribusSettingsPanel and _G.PluribusSettingsPanel.Open then _G.PluribusSettingsPanel:Open("Modules & Data") end end,
 }
 

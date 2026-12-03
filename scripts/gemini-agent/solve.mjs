@@ -21,6 +21,8 @@ import {
   readCurrentSuiteVersion,
   VALID_CHANNELS,
 } from "./version.mjs";
+import { runWowSimulation } from "../../tools/wow-simulator/run_wow_sim.mjs";
+import { runCurseForgeComplianceAudit } from "../../tools/curseforge-compliance/check_curseforge_compliance.mjs";
 
 const AGENT_MARKER = "<!-- pluribus-gemini-agent -->";
 const REPO_ROOT = path.resolve(process.env.REPO_ROOT || process.cwd());
@@ -165,6 +167,17 @@ function runExtraToolChecks(changedFiles) {
       execFileSync("python3", ["-m", "py_compile", ...pyFiles], { cwd: REPO_ROOT, stdio: "pipe" });
     } catch (err) {
       errors.push(`Python compile failed: ${err.stderr?.toString() || err.message}`);
+    }
+  }
+  const hasAddonChanges = changedFiles.some((f) => f.startsWith("Pluribus"));
+  if (hasAddonChanges) {
+    const cf = runCurseForgeComplianceAudit(REPO_ROOT, { quiet: true });
+    if (!cf.ok) {
+      errors.push(...cf.errors.slice(0, 10).map((e) => `CurseForge compliance: ${e}`));
+    }
+    const sim = runWowSimulation(REPO_ROOT, { quiet: true });
+    if (!sim.ok) {
+      errors.push(...sim.failures.slice(0, 10).map((e) => `WoW simulator: ${e}`));
     }
   }
   return errors;
@@ -381,9 +394,10 @@ async function runProactiveAudit({ ai, budgetState, manifest }) {
   }
 
   const check = validateWorkspaceFiles(REPO_ROOT, patchResult.changedFiles);
-  if (!check.ok) {
+  const extraErrors = runExtraToolChecks(patchResult.changedFiles);
+  if (!check.ok || extraErrors.length > 0) {
     patchResult.rollback();
-    return { solved: false, reason: `Proactive patch failed validation: ${check.errors.join("; ")}` };
+    return { solved: false, reason: `Proactive patch failed validation: ${[...check.errors, ...extraErrors].join("; ")}` };
   }
 
   const versionInfo = bumpAllAddonVersions(REPO_ROOT, { bumpType: "patch", channel: "alpha" });

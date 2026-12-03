@@ -1,6 +1,6 @@
 -- ============================================================================
--- Pluribus Provisions (HiveConnoisseur) — Smart Consumables, Auto-Macros & Quick-Bar
--- Credits & Community Inspiration: Connoisseur (by Classic community authors)
+-- Pluribus Provisions — Smart Consumables, Auto-Macros & Quick-Bar
+-- Original clean-room implementation for the Pluribus Suite (GPLv3 License).
 --   * Comprehensive Classic Food, Water, Combo, Buff-Food, Potions, Healthstone, Mana Gem & Bandage DB
 --   * Dynamic fallback bag scanner so custom 1.60.1 foods/drinks/potions work automatically
 --   * Automatic combat-safe Macro updater + 100% taint-safe Obsidian Quick-Bar

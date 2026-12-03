@@ -1443,15 +1443,15 @@ local function GetOrCreateBagSlotButton(scrollContent, bag, slot)
 	trashTag:Hide()
 	unifiedTrashBadges[btn] = trashTag
 
-	-- Post-hook OnClick ONLY (NEVER SetScript!) to support Auctionator Alt+Click Selling (when AH open) or Alt+Click Custom Trash tagging
+	-- Post-hook OnClick ONLY (NEVER SetScript!) to support Pluribus Market Alt+Click Selling (when AH open) or Alt+Click Custom Trash tagging
 	if btn.HookScript then
 		pcall(btn.HookScript, btn, "OnClick", function(selfBtn, mouseButton)
 			if mouseButton == "LeftButton" and IsAltKeyDown and IsAltKeyDown() and not (CursorHasItem and CursorHasItem()) then
 				local b = (selfBtn:GetParent() and selfBtn:GetParent():GetID()) or 0
 				local s = selfBtn:GetID()
 				if _G.AuctionFrame and _G.AuctionFrame:IsShown()
-					and _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.SelectBagItemByLocation then
-					_G.PluribusHiveAuctionator:SelectBagItemByLocation(b, s)
+					and _G.PluribusMarket and _G.PluribusMarket.SelectBagItemByLocation then
+					_G.PluribusMarket:SelectBagItemByLocation(b, s)
 					return
 				end
 				local itemID = GetContainerSlotItem(b, s)

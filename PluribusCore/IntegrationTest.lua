@@ -221,8 +221,8 @@ function IntegrationTest:Test_AuctionSystem()
 	local passed = true
 	local details = {}
 	
-	if not _G.PluribusHiveAuctionator then
-		table.insert(details, "PluribusHiveAuctionator not available")
+	if not _G.PluribusMarket then
+		table.insert(details, "PluribusMarket not available")
 		passed = false
 	end
 	

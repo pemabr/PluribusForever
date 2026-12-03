@@ -1,6 +1,6 @@
 -- ============================================================================
--- Pluribus Quartermaster (HiveRestocker) — Multi-Profile Auto-Restock & Bank Manager
--- Credits & Community Inspiration: Restocker & Connoisseur (Classic community authors)
+-- Pluribus Quartermaster — Multi-Profile Auto-Restock & Bank Manager
+-- Original clean-room implementation for the Pluribus Suite (GPLv3 License).
 --   * Multi-Profile Restock Lists (Standard, Raid, PvP, Custom) + Import/Export
 --   * Stack-Aware Automated Vendor Buying & Bank Withdraw/Deposit with Shift-bypass
 --   * 1-Click sync of missing consumables to Pluribus To-Do & Pluribus Market Shopping List
@@ -700,7 +700,7 @@ function PluribusHiveRestocker:RestockFromBank(manual)
 	return withdrawn, deposited
 end
 
--- Push all missing items to Pluribus To-Do / Auctionator Shopping List
+-- Push all missing items to Pluribus To-Do / Pluribus Market Shopping List
 function PluribusHiveRestocker:SendMissingToTodo()
 	if not (_G.PluribusHiveProfessions and _G.PluribusHiveProfessions.AddNeededMaterial) then return 0 end
 	local prof = self:GetActiveProfile()

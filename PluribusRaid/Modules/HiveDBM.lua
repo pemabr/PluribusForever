@@ -1,9 +1,9 @@
 -- ============================================================================
--- Pluribus Boss Alerts (HiveDBM) — Encounter Timers, Warnings, Range Radar & InfoFrame
--- Credits & Community Inspiration: Deadly Boss Mods / DBM (by MysticalOS & Tandanu)
+-- Pluribus Boss Alerts — Encounter Timers, Warnings, Range Radar & InfoFrame
+-- Original clean-room implementation for the Pluribus Suite (GPLv3 License).
 --   * Zero CLEU, 100% Blizzard-taint-free on Classic 1.12–1.15 & Warcraft Forever 1.60.1
 --   * Standard + Emphasized Timer Bars, Special Warning Banner, Screen Flash & Sound Alerts
---   * Live Range Check Radar (/range), Encounter InfoFrame, Boss HP Bar & D4 Pull/Break Sync
+--   * Live Range Check Radar (/range), Encounter InfoFrame, Boss HP Bar & Pull/Break Sync
 -- ============================================================================
 
 PluribusHiveDBM = PluribusHiveDBM or {

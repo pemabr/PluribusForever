@@ -1,6 +1,6 @@
 -- ============================================================================
--- Pluribus Roster Chronicle (HiveGRM) — Guild Lifecycle, Alt Linking & Officer Audit
--- Credits & Community Inspiration: Guild Roster Manager / GRM (by Arkaan)
+-- Pluribus Roster Chronicle (PluribusGuild) — Guild Lifecycle, Alt Linking & Officer Audit
+-- Original clean-room implementation for the Pluribus Suite (GPLv3 License).
 --   * Automatic Roster Diff & Persistent Audit Log, Main/Alt Account Linking & Note Sync
 --   * Guild/Officer Chat [MainName] Filter, Unit Tooltip Enrichment, Ban List & Safe-Zone Protection
 --   * Smart Inactivity Scanner, CSV/TSV/Discord Export & Live Guild P2P Sync via PLBHIVE

@@ -8,7 +8,8 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
-    "@google/genai": "^3.5.0"
+    "@google/genai": "^3.5.0",
+    "fengari": "^0.1.5"
   },
   "scripts": {
     "test": "node --test agent.test.mjs"

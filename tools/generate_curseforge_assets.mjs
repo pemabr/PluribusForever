@@ -593,53 +593,41 @@ Thank you to these authors and the broader WoW addon community!`,
   },
   {
     file: "PluribusEconomy.md",
-    title: "Pluribus Economy — AH Market, Guild Professions & Finanzamt",
+    title: "Pluribus Economy — AH Market, Guild Professions & Guild Treasury",
     logo: "logos/PluribusEconomy.png",
     category: "Auctions & Economy / Professions",
     deps: "Requires: PluribusCore · Optional: PluribusDB",
     summary:
-      "Guild-synced Auction House pricing, Auctionator shopping lists, Professions & To-Do crafting planner (/todo), and German-style Finanzamt Guild Taxes (/finanzamt).",
+      "Guild-synced Auction House pricing, Pluribus Market selling & shopping lists, Professions & To-Do crafting planner (/todo), and Guild Treasury taxes (/finanzamt).",
     body: `# Pluribus Economy & Professions
 
-**Pluribus Economy** turns your guild into a coordinated economic powerhouse on **Warcraft Forever 1.60.1**. It combines fast guild-synced Auction House pricing and shopping lists with a shared Profession & Crafting To-Do Planner and a full-featured German-style **Finanzamt** Guild Tax Office.
+**Pluribus Economy** is an original, from-scratch Lua 5.1 economy addon for **Warcraft Forever 1.60.1** (GPLv3 licensed, zero third-party code). It combines fast guild-synced Auction House pricing, selling, and shopping lists (**Pluribus Market**) with a shared Profession & Crafting To-Do Planner and a German-style **Finanzamt** Guild Tax Office.
 
 ---
 
 ## Key Features
 
-### Auction House Market & Shopping Lists
-- **Guild-Synced AH Price Database**: Scan the Auction House once and share min-buyout & market trend prices automatically with your entire guild via HiveMind P2P.
-- **Auctionator-Style Buying, Selling & Shopping Lists**: Quickly undercut/post items, track favorite crafting materials, and inspect price history directly inside the Economy hub or item tooltips.
+### Pluribus Market — Auction House Tools & Shopping Lists
+- **Guild-Synced AH Price Database**: Scan the Auction House once and share min-buyout & market trend prices automatically with your entire guild via HiveMind P2P (with optional read-only interoperability if another AH addon is installed).
+- **Fast Selling, Undercut Checking & Shopping Lists**: Quickly post bag items via Alt+Click, manage custom shopping lists synced with your crafting To-Do list, scan disenchant deals, and inspect multi-day price history directly inside the Economy hub or item tooltips.
 
 ### Guild Professions & To-Do Crafting Planner (\`/todo\`)
 - **Shared Guild Recipe Book**: Search who in your guild can craft any Enchant, Flask, Armor, or Engineering gadget — even when they are offline or on an alt.
 - **Crafting & Shopping To-Do List**: Queue target items, break them down into raw materials, and cross-reference prices and alt bank stock.
 
-### Finanzamt — German-Style Guild Taxes (\`/finanzamt\`, \`/tax\`)
-- **Authentic *Steuerbescheid* (Tax Assessment)**: View your Steuernummer, Steuerklasse, Status-Stempel (\`QUITT\`, \`OFFEN\`, \`ÜBERFÄLLIG\`, \`FAHNDUNG\`, \`BEFREIT\`, \`KLEINBETRAG\`), Brutto-Einnahmen, absetzbare Werbungskosten, Grundfreibetrag, and itemized tax breakdown.
-- **Progressive or Flat Tariffs + Sondersteuern**: Configure 4-bracket progressive or flat income tax (ESt), separate Auction House Gewerbe-/Umsatzsteuer, Solidaritätszuschlag (Soli), **Grundfreibetrag**, **Stufen-Freibetrag** (Twink protection), **Kleinbetragsgrenze**, **Haustiersteuer** (Hunter/Warlock pets & companions), **Reittier-/Luxussteuer**, and **Säumniszuschlag** (late fees) — all neatly inside the Settings Panel and synced across the guild.
+### Finanzamt — Guild Treasury & Tax Ledger (\`/finanzamt\`, \`/tax\`)
+- **Detailed *Steuerbescheid* (Tax Assessment)**: View your Steuernummer, Steuerklasse, Status-Stempel (\`QUITT\`, \`OFFEN\`, \`ÜBERFÄLLIG\`, \`FAHNDUNG\`, \`BEFREIT\`, \`KLEINBETRAG\`), Brutto-Einnahmen, absetzbare Werbungskosten, Grundfreibetrag, and itemized tax breakdown.
+- **Progressive or Flat Tariffs + Sondersteuern**: Configure 4-bracket progressive or flat income tax (ESt), separate Auction House Gewerbe-/Umsatzsteuer, Solidaritätszuschlag (Soli), **Grundfreibetrag**, **Stufen-Freibetrag** (Twink protection), **Kleinbetragsgrenze**, **Haustiersteuer** (Hunter/Warlock pets & companions), **Reittier-/Luxussteuer**, and **Säumniszuschlag** (late fees) — all synced across the guild.
 - **Automatic Werbungskosten Deductions**: Repairs, flight paths, and merchant consumables/reagents are automatically deducted at your guild's configured quota (50% / 75% / 100%).
-- **1-Click Guild Bank Payment & Steuerfahndung**: Pay your exact balance directly into the Guild Bank via the attached Finanzamt bar, monitor guild compliance in **Gilden-Kasse** with formal *Mahnung* reminders, review your **Einnahmen & Bilanz** (EÜR & Gold/hr), and flag unexplained offline gold jumps via **Steuerfahndung**.
+- **1-Click Guild Bank Payment & Steuerfahndung**: Pay your exact balance directly into the Guild Bank via the attached treasury bar, monitor guild compliance in **Gilden-Kasse**, and review your **Einnahmen & Bilanz** (EÜR & Gold/hr).
 
 ---
 
 ## Slash Commands
 
-- \`/finanzamt [bescheid|kasse|bilanz|journal|reset]\` — Open Finanzamt views or reset session cashflow
+- \`/finanzamt [bescheid|kasse|bilanz|journal|reset]\` — Open Guild Treasury views or reset session cashflow
 - \`/tax\` — Open your personal Steuerbescheid
-- \`/todo\` — Open the Guild Professions & Crafting To-Do Planner
-
----
-
-## Acknowledgments & Special Thanks
-
-Pluribus Economy is an original Lua 5.1 implementation for Warcraft Forever 1.60.1 inspired by these remarkable community projects:
-
-- **Finanzamt – Guild Taxes, German Style** (*Finanzamt* CurseForge project & author) — a huge thank you for the brilliant, authentic German tax-office design (*Steuerbescheid*, progressive tariffs, *Grundfreibetrag*, *Solidaritätszuschlag*, *Werbungskosten*, *Haustiersteuer*, 1-click Guild Bank payment, and *Steuerfahndung*).
-- **Auctionator** by *plusmouse*, *borjamacare*, and *flow0284* — for inspiring fast, intuitive Auction House scanning, posting, and shopping list workflows.
-- **TradeSkillMaster (TSM)** by the *TSM Team* (*Gumdrops*, *Resike*, *h3ggers*, *SigSigTSM*) — for inspiring crafting material cost breakdowns and guild economy tracking.
-
-Thank you to these authors for setting the gold standard for WoW economy addons!`,
+- \`/todo\` — Open the Guild Professions & Crafting To-Do Planner`,
   },
   {
     file: "PluribusGear.md",

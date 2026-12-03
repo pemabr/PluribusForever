@@ -1,8 +1,7 @@
--- Pluribus Treasury & Financial Ledger (Finanzamt & Guild Tax Parity)
--- Original Pluribus Suite implementation for WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1.
--- Credits & Community Inspiration:
---   * Finanzamt (Personal & Session Gold Income/Expense Ledger: Loot, Quests, Vendor, Repairs, AH, Mail & Net Gold/Hr)
---   * Pluribus Guild Treasury (Auto-tracking Guild Tax, Banker Mail/Trade Detection & HiveMind Compliance Ledger)
+-- Pluribus Treasury & Financial Ledger
+-- Original clean-room Pluribus Suite implementation (GPLv3 License) for WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1.
+-- Personal & Session Gold Income/Expense Ledger (Loot, Quests, Vendor, Repairs, AH, Mail & Net Gold/Hr)
+-- plus Guild Treasury tracking (Guild Tax, Banker Mail/Trade Detection & HiveMind Compliance Ledger).
 -- Strict Lua 5.1, zero CLEU, 100% Blizzard-taint-free.
 
 PluribusHiveTax = {

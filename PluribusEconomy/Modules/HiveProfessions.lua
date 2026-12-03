@@ -545,8 +545,8 @@ function PluribusHiveProfessions:UpdateNativeTradeSkillProfits()
 			bar.addShopBtn = addShopBtn
 
 			local ahMatsBtn = UI:CreateButton(bar, "AH Mats", 54, 20, function()
-				if bar._selInfo and _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.SearchRecipeReagentsInAH then
-					_G.PluribusHiveAuctionator:SearchRecipeReagentsInAH(bar._selInfo)
+				if bar._selInfo and _G.PluribusMarket and _G.PluribusMarket.SearchRecipeReagentsInAH then
+					_G.PluribusMarket:SearchRecipeReagentsInAH(bar._selInfo)
 				end
 			end)
 			ahMatsBtn:SetPoint("RIGHT", addShopBtn, "LEFT", -3, 0)
@@ -1672,8 +1672,8 @@ function PluribusHiveProfessions:RenderWishlistPicker(container, width, startY, 
 				subLbl:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 38, 7)
 
 				local ahBtn = UI:CreateButton(row, L("TODO_SEARCH_AH"), isCompact and 78 or 98, 20, function()
-				if _G.PluribusHiveAuction and _G.PluribusHiveAuction.ahOpen and _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.OpenShoppingForItem then
-					_G.PluribusHiveAuctionator:OpenShoppingForItem(displayName)
+				if _G.PluribusHiveAuction and _G.PluribusHiveAuction.ahOpen and _G.PluribusMarket and _G.PluribusMarket.OpenShoppingForItem then
+					_G.PluribusMarket:OpenShoppingForItem(displayName)
 				elseif _G.PluribusHiveAuction and _G.PluribusHiveAuction.SearchNativeAH then
 					_G.PluribusHiveAuction:SearchNativeAH(displayName)
 				end
@@ -2702,8 +2702,8 @@ function PluribusHiveProfessions:RefreshTodoPopout()
 
 		if mode == "BUY" then
 			local ahBtn = UI:CreateButton(row, "AH", 34, 20, function()
-				if _G.PluribusHiveAuction and _G.PluribusHiveAuction.ahOpen and _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.OpenShoppingForItem then
-					_G.PluribusHiveAuctionator:OpenShoppingForItem(displayName)
+				if _G.PluribusHiveAuction and _G.PluribusHiveAuction.ahOpen and _G.PluribusMarket and _G.PluribusMarket.OpenShoppingForItem then
+					_G.PluribusMarket:OpenShoppingForItem(displayName)
 				elseif _G.PluribusHiveAuction and _G.PluribusHiveAuction.SearchNativeAH then
 					_G.PluribusHiveAuction:SearchNativeAH(displayName)
 				end

@@ -627,6 +627,27 @@ def compute_wow_maps_signature(wow_dir: Optional[Path], maps_dir: Optional[Path]
     return sha256_text("|".join(entries) or "none")
 
 
+GENERATOR_SCRIPT_NAMES = (
+    "fetch_wowhead_db.py",
+    "sync_manager.py",
+    "gear_simulator.py",
+    "dbm_builder.py",
+    "leveling_guide_builder.py",
+    "datadump_importer.py",
+    "update_pluribus.py",
+)
+
+
+def compute_scripts_signature(script_dir: Path) -> str:
+    """SHA-256 fingerprint across all PluribusDB Python generator scripts."""
+    entries: List[str] = []
+    for name in GENERATOR_SCRIPT_NAMES:
+        p = script_dir / name
+        if p.is_file():
+            entries.append(f"{name}:{sha256_file(p)}")
+    return sha256_text("|".join(entries) or "none")
+
+
 def smart_fetch_bytes(
     url: str,
     cache_path: Path,

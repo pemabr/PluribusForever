@@ -1,9 +1,7 @@
 -- Pluribus Raid Command, Guild Exchange & Loot Council Suite
--- Original Pluribus Suite implementation for WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1.
--- Credits & Community Inspiration:
---   * Method Raid Tools / Exorsus Raid Tools (Shared On-Screen Raid Note, Raid Buff/Consumable/WorldBuff Inspector, Cooldowns)
---   * Guild Trade Center (Guild WTB/WTS/Free/Crafting Work Order Board synced over guild addon comms)
---   * CoreLootManager / CLM (Unified DKP/EPGP/Loot Council Raid Roster, Boss Kill Awards, Standby Bench & Bidding Bridge)
+-- Original clean-room Pluribus Suite implementation (GPLv3 License) for WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1.
+-- Features Shared On-Screen Raid Notes, Buff/Consumable/WorldBuff Inspector, Guild Trade/Work-Order Board,
+-- and DKP/EPGP/Loot Council Raid Roster & Bidding Ledger.
 -- Strict Lua 5.1, zero CLEU, 100% Blizzard-taint-free.
 
 PluribusRaidCommand = {

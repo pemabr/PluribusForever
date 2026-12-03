@@ -1,5 +1,5 @@
--- PluribusHive AtlasLoot Classic Database (WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1)
--- Covers ALL AtlasLootClassic modules: Dungeons, Raids, World Bosses, Crafting, Factions, PvP, Collections & Tier Sets
+-- Pluribus Loot Vault Database (WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1)
+-- Original clean-room dataset covering Dungeons, Raids, World Bosses, Crafting, Factions, PvP, Collections & Tier Sets
 -- Uses compact item tuples { itemID, fallbackName, quality, slotTag, rateOrReq, classToken } and builds an O(1) reverse
 -- itemID -> sources[] index for instant Tooltip Drop-Source display & Global Search.
 

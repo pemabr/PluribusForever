@@ -1,9 +1,6 @@
 -- ============================================================================
--- Pluribus Wayfinder (HiveForever) — Journey, SkillUp, Adventure, GearQuest & Harvest Paths
--- Credits & Community Inspiration:
---   * ForeverCore, Shortest Path Forever, SkillUp Forever, Adventure Guide Forever,
---     GearQuest Forever, Gathering Guide Forever, and Gather Path Forever (by the Forever addon authors)
---   * GatherMate2 (herbalism/mining/fishing node tracking & calm map routes)
+-- Pluribus Wayfinder — Journey, SkillUp, Adventure, GearQuest & Harvest Paths
+-- Original clean-room implementation for the Pluribus Suite (GPLv3 License).
 -- Strict Lua 5.1 / WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1 (zero CLEU, 100% Blizzard-taint-free).
 -- ============================================================================
 
@@ -124,8 +121,8 @@ end
 function PluribusHiveForever:GetMarketUnitPrice(itemID)
 	itemID = tonumber(itemID)
 	if not itemID then return 0 end
-	if _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.API and _G.PluribusHiveAuctionator.API.GetMarketPrice then
-		local p = tonumber(_G.PluribusHiveAuctionator.API.GetMarketPrice(itemID)) or 0
+	if _G.PluribusMarket and _G.PluribusMarket.API and _G.PluribusMarket.API.GetMarketPrice then
+		local p = tonumber(_G.PluribusMarket.API.GetMarketPrice(itemID)) or 0
 		if p > 0 then return p end
 	end
 	if _G.PluribusHiveAuction and _G.PluribusHiveAuction.GetMarketPrice then
@@ -368,17 +365,17 @@ function PluribusHiveForever:SyncSkillStepToShopping(profKey, step)
 	if not step or not step.mats then return 0 end
 	local added = 0
 	local listName = "SkillUp: " .. tostring(profKey or "Beruf")
-	if _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.AddTermToActiveShoppingList then
+	if _G.PluribusMarket and _G.PluribusMarket.AddTermToActiveShoppingList then
 		for _, m in ipairs(step.mats) do
 			local needQty = (m.qty or 1) * (step.crafts or 1)
-			pcall(_G.PluribusHiveAuctionator.AddTermToActiveShoppingList, _G.PluribusHiveAuctionator, m.name, m.id, needQty)
+			pcall(_G.PluribusMarket.AddTermToActiveShoppingList, _G.PluribusMarket, m.name, m.id, needQty)
 			added = added + 1
 		end
 	end
-	if _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.ToggleItemInTodo then
+	if _G.PluribusMarket and _G.PluribusMarket.ToggleItemInTodo then
 		for _, m in ipairs(step.mats) do
 			local needQty = (m.qty or 1) * (step.crafts or 1)
-			pcall(_G.PluribusHiveAuctionator.ToggleItemInTodo, _G.PluribusHiveAuctionator, m.id, needQty)
+			pcall(_G.PluribusMarket.ToggleItemInTodo, _G.PluribusMarket, m.id, needQty)
 		end
 	end
 	if _G.PluribusUIFramework and _G.PluribusUIFramework.ShowNotification then

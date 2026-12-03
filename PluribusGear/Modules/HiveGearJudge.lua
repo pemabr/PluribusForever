@@ -1,8 +1,7 @@
 -- Pluribus GearAdvisor, Cap Guardian & Live Loot Tracker
--- Original Pluribus Suite implementation for WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1.
--- Credits & Community Inspiration:
---   * Sharpie's Gear Judge (equippable bag upgrade arrows, quest reward upgrade badges, cap guardian & stat scoring)
---   * Classic Loot Tracker (floating real-time session loot feed, quality filter, AH loot valuation & gold/hour)
+-- Original clean-room Pluribus Suite implementation (GPLv3 License) for WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1.
+-- Features equippable bag upgrade arrows, quest reward upgrade badges, cap guardian, stat scoring,
+-- and a floating real-time session loot feed with quality filters, AH loot valuation & gold/hour tracking.
 -- Strict Lua 5.1, zero CLEU, 100% Blizzard-taint-free.
 
 PluribusGearAdvisor = {

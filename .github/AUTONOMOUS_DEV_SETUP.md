@@ -59,27 +59,14 @@ Go to **Settings -> Secrets and variables -> Actions -> Secrets -> New repositor
 | `CURSEFORGE_API_TOKEN` | Create a Packaging / Upload API Token in [CurseForge Author Account Settings](https://authors.curseforge.com/#/account/api-tokens) |
 
 ### 5. Map Each Addon to Its Own CurseForge Project
-Fill in the numeric CurseForge Project ID for each of your 11 addons (found in each project's CurseForge **"About Project"** sidebar) using **any one** of these 3 methods (highest priority wins):
+Each of the 11 `Pluribus*` addons is packaged into its own clean ZIP (`PluribusCore-v….zip`, `PluribusEconomy-v….zip`, `PluribusRaid-v….zip`, etc.) and routed directly to its own CurseForge project. On `alpha`/`beta` pre-releases, **only the addons that actually changed** are uploaded; on stable `release` builds (or channel promotions), all configured addon projects are uploaded together.
 
-1. **Edit `curseforge-projects.json`** in the repo root *(easiest — just fill in the 11 IDs and commit)*:
+Fill in the numeric CurseForge Project ID for each addon using **any one** of these 3 methods (highest priority wins):
+1. **Edit `curseforge-projects.json`** in the repo root *(easiest — fill in your 11 IDs and leave `PluribusSuite` blank)*.
+2. **Or set GitHub Variable `CURSEFORGE_PROJECTS_JSON`** *(Settings -> Secrets and variables -> Actions -> Variables)*:
    ```json
-   {
-     "PluribusSuite": "",
-     "PluribusCore": "111111",
-     "PluribusDB": "111112",
-     "PluribusEconomy": "111113",
-     "PluribusGear": "111114",
-     "PluribusGuild": "111115",
-     "PluribusHealer": "111116",
-     "PluribusInventory": "111117",
-     "PluribusLoot": "111118",
-     "PluribusNavigation": "111119",
-     "PluribusRaid": "111120",
-     "PluribusTooltips": "111121"
-   }
+   {"PluribusCore":111111,"PluribusDB":111112,"PluribusEconomy":111113,"PluribusGear":111114,"PluribusGuild":111115,"PluribusHealer":111116,"PluribusInventory":111117,"PluribusLoot":111118,"PluribusNavigation":111119,"PluribusRaid":111120,"PluribusTooltips":111121}
    ```
-   *(Leave `PluribusSuite` blank if you don't have a combined bundle project on CurseForge.)*
-2. **Or set GitHub Variable `CURSEFORGE_PROJECTS_JSON`** *(Settings -> Secrets and variables -> Actions -> Variables)* with the same JSON object.
 3. **Or add `## X-Curse-Project-ID: <id>`** to each `Pluribus*/*.toc` file.
 
 Optional Repository Variables:

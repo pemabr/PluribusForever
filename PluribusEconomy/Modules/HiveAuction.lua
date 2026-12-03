@@ -95,8 +95,8 @@ function PluribusHiveAuction:RecordPrice(itemID, unitCopper, reporter, broadcast
 		seenAt = now,
 	}
 	self:BumpPriceRevision()
-	if _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.RecordDailyPrice then
-		_G.PluribusHiveAuctionator:RecordDailyPrice(itemID, unitCopper)
+	if _G.PluribusMarket and _G.PluribusMarket.RecordDailyPrice then
+		_G.PluribusMarket:RecordDailyPrice(itemID, unitCopper)
 	end
 
 	if broadcast and PluribusHive:GetConfig().shareAuctionPrices then
@@ -266,8 +266,8 @@ function PluribusHiveAuction:FinishFullScan(aborted)
 				reporter = me,
 				seenAt = now,
 			}
-			if _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.RecordDailyPrice then
-				_G.PluribusHiveAuctionator:RecordDailyPrice(itemID, unitPrice)
+			if _G.PluribusMarket and _G.PluribusMarket.RecordDailyPrice then
+				_G.PluribusMarket:RecordDailyPrice(itemID, unitPrice)
 			end
 			commitIdx = commitIdx + 1
 			if (commitIdx % 120) == 0 then
@@ -280,7 +280,7 @@ function PluribusHiveAuction:FinishFullScan(aborted)
 	end)
 end
 
--- Auctionator-style zero-lag OnUpdate frame-budgeted slicer for Classic getAll dump (max 4.0ms/frame, monotonic progress, NEVER restarts on repeated AUCTION_ITEM_LIST_UPDATE!)
+-- Zero-lag OnUpdate frame-budgeted slicer for Classic getAll dump (max 4.0ms/frame, monotonic progress, NEVER restarts on repeated AUCTION_ITEM_LIST_UPDATE!)
 function PluribusHiveAuction:ProcessGetAllBatch(totalCount)
 	totalCount = tonumber(totalCount) or 0
 	if totalCount <= 0 then
@@ -1162,8 +1162,8 @@ end
 function PluribusHiveAuction:ClosePanel()
 	self:CancelMarketQuery("ahDrawer")
 	self.activeTab = nil
-	if _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.HideAllViews then
-		_G.PluribusHiveAuctionator:HideAllViews()
+	if _G.PluribusMarket and _G.PluribusMarket.HideAllViews then
+		_G.PluribusMarket:HideAllViews()
 	end
 	if self.panel then
 		self.panel:Hide()
@@ -1188,7 +1188,7 @@ function PluribusHiveAuction:OpenTab(mode)
 		end
 	end
 	local titles = {
-		sell   = "|cff38bdf8Verkaufen (Auctionator)|r",
+		sell   = "|cff38bdf8Verkaufen (Pluribus Market)|r",
 		shop   = "|cff4ade80Einkaufslisten & To-Do|r",
 		cancel = "|cfff87171Unterboten & Abbrechen|r",
 		de     = "|cffa855f7Entzaubern-Schnäppchen|r",
@@ -1206,14 +1206,14 @@ function PluribusHiveAuction:OpenTab(mode)
 		if self.panel._needsVList then self.panel._needsVList:Hide() end
 		if self.panel._pricesVList then self.panel._pricesVList:Hide() end
 		if self.panel._emptyLbl then self.panel._emptyLbl:Hide() end
-		if _G.PluribusHiveAuctionator then
-			_G.PluribusHiveAuctionator:AttachToPanel(self.panel)
-			_G.PluribusHiveAuctionator:ShowMode(mode)
+		if _G.PluribusMarket then
+			_G.PluribusMarket:AttachToPanel(self.panel)
+			_G.PluribusMarket:ShowMode(mode)
 		end
 		self:UpdateStatusBar()
 	else
-		if _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.HideAllViews then
-			_G.PluribusHiveAuctionator:HideAllViews()
+		if _G.PluribusMarket and _G.PluribusMarket.HideAllViews then
+			_G.PluribusMarket:HideAllViews()
 		end
 		if self.panel.searchBox then self.panel.searchBox:Show() end
 		self:RefreshPanel()
@@ -1476,9 +1476,9 @@ function PluribusHiveAuction:AttachToAuctionHouse()
 
 	local deQuickBtn = UI:CreateButton(panel, "Entzaubern", 78, 20, function()
 		PluribusHiveAuction:OpenTab("de")
-		if _G.PluribusHiveAuctionator then
-			_G.PluribusHiveAuctionator:ScanCachedDisenchantDeals()
-			_G.PluribusHiveAuctionator:RefreshActiveView()
+		if _G.PluribusMarket then
+			_G.PluribusMarket:ScanCachedDisenchantDeals()
+			_G.PluribusMarket:RefreshActiveView()
 		end
 	end)
 	deQuickBtn:SetPoint("RIGHT", fullScanBtn, "LEFT", -5, 0)
@@ -1544,8 +1544,8 @@ function PluribusHiveAuction:AttachToAuctionHouse()
 	-- Direct 1-click Disenchant button right on the AH window top-right bar
 	local ahDeBtn = UI:CreateButton(host, "Entzaubern (DE)", 114, 22, function()
 		PluribusHiveAuction:OpenTab("de")
-		if _G.PluribusHiveAuctionator then
-			_G.PluribusHiveAuctionator:StartLiveDisenchantScan()
+		if _G.PluribusMarket then
+			_G.PluribusMarket:StartLiveDisenchantScan()
 		end
 	end, true)
 	ahDeBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -34, -14)
@@ -1563,7 +1563,7 @@ function PluribusHiveAuction:AttachToAuctionHouse()
 
 	local sSell = UI:CreateSideTab(host, 1, {
 		icon = "Interface\\Icons\\INV_Misc_Coin_01",
-		title = "Verkaufen (Auctionator)",
+		title = "Verkaufen (Pluribus Market)",
 		tooltip = "Taschen-Items schnell verkaufen (Alt+Klick), Favoriten & Auto-Undercut.",
 		yOffset = -48,
 		onClick = function() ToggleSide("sell") end,
@@ -1606,8 +1606,8 @@ function PluribusHiveAuction:AttachToAuctionHouse()
 	self.sideTabs = { sell = sSell, shop = sShop, cancel = sCancel, de = sDE, needs = sNeeds, prices = sPrices }
 	self.panel = panel
 
-	if _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.AttachToPanel then
-		_G.PluribusHiveAuctionator:AttachToPanel(panel)
+	if _G.PluribusMarket and _G.PluribusMarket.AttachToPanel then
+		_G.PluribusMarket:AttachToPanel(panel)
 	end
 
 	UI:LayoutSideTabs(host, { sSell, sShop, sCancel, sDE, sNeeds, sPrices }, {
@@ -1652,8 +1652,8 @@ end
 function PluribusHiveAuction:Initialize()
 	if self.initialized then return end
 	self.initialized = true
-	if _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.Initialize then
-		_G.PluribusHiveAuctionator:Initialize()
+	if _G.PluribusMarket and _G.PluribusMarket.Initialize then
+		_G.PluribusMarket:Initialize()
 	end
 
 	PluribusHive:RegisterHandler("AH", function(sender, body)

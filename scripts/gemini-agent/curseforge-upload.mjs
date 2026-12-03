@@ -39,12 +39,16 @@ export function resolveCurseForgeProjectMap(repoRoot, env = process.env) {
   }
 
   // Layer 2: Repo root curseforge-projects.json
+  let uploadStandaloneVariants = String(env.CURSEFORGE_UPLOAD_STANDALONE_FILES || "").toLowerCase() === "true";
   const configPath = path.join(repoRoot, "curseforge-projects.json");
   if (fs.existsSync(configPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      if (parsed.uploadStandaloneVariants === true) {
+        uploadStandaloneVariants = true;
+      }
       for (const [key, val] of Object.entries(parsed)) {
-        if (key.startsWith("_")) continue;
+        if (key.startsWith("_") || key === "uploadStandaloneVariants") continue;
         const pid = parseProjectId(val);
         if (pid) map[key] = pid;
       }
@@ -62,14 +66,21 @@ export function resolveCurseForgeProjectMap(repoRoot, env = process.env) {
     if (!rawJson) continue;
     try {
       const parsed = JSON.parse(rawJson);
+      if (parsed.uploadStandaloneVariants === true) {
+        uploadStandaloneVariants = true;
+      }
       for (const [key, val] of Object.entries(parsed)) {
-        if (key.startsWith("_")) continue;
+        if (key.startsWith("_") || key === "uploadStandaloneVariants") continue;
         const pid = parseProjectId(val);
         if (pid) map[key] = pid;
       }
     } catch (err) {
       console.warn(`[CurseForge] Failed to parse ${envKey}: ${err.message}`);
     }
+  }
+
+  if (uploadStandaloneVariants) {
+    map._uploadStandaloneVariants = true;
   }
 
   return map;
@@ -155,32 +166,27 @@ export function detectChangedAddonsSincePreviousTag(repoRoot, { channel = "beta"
 }
 
 /**
- * Build the exact CurseForge upload plan routing each target addon ZIP to its matching CurseForge Project ID.
+ * Build the exact CurseForge upload plan.
+ *
+ * Primary (CurseForge Merge-Projects compliant) mode:
+ *   When `projectMap.PluribusSuite` is configured (and no separate per-addon project IDs exist),
+ *   uploads the complete multi-folder `PluribusSuite-vX.Y.Z.zip` to the single CurseForge project,
+ *   plus optional standalone per-module variant ZIPs under that SAME project if
+ *   `uploadStandaloneVariants` is enabled.
+ *
+ * Legacy multi-project mode:
+ *   If separate per-addon project IDs are explicitly configured, routes each target addon ZIP
+ *   to its matching CurseForge Project ID.
  */
 export function buildCurseForgeUploadPlan({ meta, projectMap }) {
   const plan = [];
   const skipped = [];
   const targetAddons = meta.targetAddons || meta.presentAddons || [];
   const channelSuffix = meta.channel === "release" ? "" : ` [${meta.channel.toUpperCase()}]`;
+  const hasPerAddonProjects = ADDON_DIRS.some((a) => Boolean(projectMap[a]));
+  const uploadStandaloneToSuite = Boolean(projectMap._uploadStandaloneVariants && projectMap.PluribusSuite);
 
-  for (const addon of targetAddons) {
-    const zipName = meta.addonZips?.[addon];
-    const projectId = projectMap[addon];
-    if (!zipName) continue;
-    if (!projectId) {
-      skipped.push({ addon, reason: "no_project_id_configured" });
-      continue;
-    }
-    plan.push({
-      addon,
-      projectId,
-      zipName,
-      displayName: `${addon} ${meta.tag}${channelSuffix} (Warcraft Forever 1.60.1)`,
-      releaseType: meta.channel,
-    });
-  }
-
-  // Optional combined bundle project (only uploaded if PluribusSuite has a project ID configured)
+  // 1. Primary merged CurseForge project: complete 11-addon multi-folder suite ZIP
   if (projectMap.PluribusSuite && meta.suiteZip) {
     plan.push({
       addon: "PluribusSuite",
@@ -189,6 +195,29 @@ export function buildCurseForgeUploadPlan({ meta, projectMap }) {
       displayName: `Pluribus Suite ${meta.tag}${channelSuffix} (Warcraft Forever 1.60.1)`,
       releaseType: meta.channel,
     });
+  }
+
+  // 2. Optional standalone variations on the SAME merged project OR legacy separate projects
+  if (hasPerAddonProjects || uploadStandaloneToSuite) {
+    for (const addon of targetAddons) {
+      const zipName = meta.addonZips?.[addon];
+      const projectId = projectMap[addon] || (uploadStandaloneToSuite ? projectMap.PluribusSuite : "");
+      if (!zipName) continue;
+      if (!projectId) {
+        skipped.push({ addon, reason: "no_project_id_configured" });
+        continue;
+      }
+      const isDedicatedProject = Boolean(projectMap[addon]);
+      plan.push({
+        addon,
+        projectId,
+        zipName,
+        displayName: isDedicatedProject
+          ? `${addon} ${meta.tag}${channelSuffix} (Warcraft Forever 1.60.1)`
+          : `${addon} Standalone ${meta.tag}${channelSuffix} (Warcraft Forever 1.60.1)`,
+        releaseType: meta.channel,
+      });
+    }
   }
 
   return { plan, skipped };

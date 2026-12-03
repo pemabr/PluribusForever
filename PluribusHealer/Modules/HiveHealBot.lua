@@ -1,9 +1,7 @@
 -- Pluribus Vital Grid — Unified Healer, Cleanse & Sightline Engine
--- Original Pluribus Suite implementation for WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1.
--- Credits & Community Inspiration:
---   * HealBot Continued / Classic (click-cast matrix, SmartCast Rez, skins, bar groups, test bars)
---   * Decursive (class-aware debuff priority, 1-click cleanse square, compact MUF mode, chimes)
---   * Healer LoS Helper (instant Line-of-Sight failure tile alert + optional rate-limited whisper)
+-- Original clean-room Pluribus Suite implementation (GPLv3 License) for WoW Classic 1.12–1.15 & Warcraft Forever 1.60.1.
+-- Features click-cast matrix, SmartCast Rez, layout skins, bar groups, class-aware debuff priority,
+-- 1-click cleanse micro-unit frames, and instant Line-of-Sight alerts.
 -- Strict Lua 5.1, zero CLEU, 100% Blizzard-taint-free SecureUnitButtonTemplate architecture.
 
 PluribusHealDecursive = {

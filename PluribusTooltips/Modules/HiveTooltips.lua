@@ -1,14 +1,11 @@
 -- ============================================================================
--- Pluribus Entity Tips (HiveTooltips) — Item, Unit, Spell & Aura Inspector
+-- Pluribus Entity Tips — Item, Unit, Spell & Aura Inspector
+-- Original clean-room implementation for the Pluribus Suite (GPLv3 License).
 -- Multi-API hooks for Warcraft Forever 1.60.1 (TooltipDataProcessor + OnTooltipSetItem/Unit + direct Set* hooks)
 -- Displays on Items: You/Alts/Guild Bag+Bank counts, Guild Profession Needs, AH Market Price,
---                    Hive DB, GearAdvisor, and idTip (ItemID, EnchantID, iLvl, Stack, IconID)
--- Displays on Mobs/NPCs: Questie objectives, NPC ID, and PluribusDB info
+--                    Hive DB, GearAdvisor, and Entity IDs (ItemID, EnchantID, iLvl, Stack, IconID)
+-- Displays on Mobs/NPCs: Active Quest objectives, NPC ID, and PluribusDB info
 -- Displays on Spells/Auras: Spell ID & PluribusDB spell summary
---
--- Credits & Community Inspiration:
---   - idTip (by Silverwind) for item/spell/NPC/enchant/icon tooltip ID inspection
---   - Questie, Auctionator, AtlasLootClassic, and Sharpie's Gear Judge for contextual overlays
 -- ============================================================================
 
 PluribusHiveTooltips = {
@@ -842,7 +839,7 @@ function PluribusHiveTooltips:_DoEnrichItemTooltip(tooltip, itemID, stackCount, 
 		end
 	end
 
-	-- 3. Guild-Synced AH Market Price, Price History, Vendor & Mean Disenchant Value (Auctionator parity)
+	-- 3. Guild-Synced AH Market Price, Price History, Vendor & Mean Disenchant Value (Pluribus Market)
 	if cfg.showTooltipPrices ~= false and _G.PluribusHiveAuction then
 		local price = _G.PluribusHiveAuction:GetPrice(itemID)
 		local qty = tonumber(stackCount) or 1
@@ -866,8 +863,8 @@ function PluribusHiveTooltips:_DoEnrichItemTooltip(tooltip, itemID, stackCount, 
 			})
 		end
 		-- Price History (multi-day average & trend %)
-		if cfg.showTooltipPriceHistory ~= false and _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.GetPriceHistoryStats then
-			local hist = _G.PluribusHiveAuctionator:GetPriceHistoryStats(itemID)
+		if cfg.showTooltipPriceHistory ~= false and _G.PluribusMarket and _G.PluribusMarket.GetPriceHistoryStats then
+			local hist = _G.PluribusMarket:GetPriceHistoryStats(itemID)
 			if hist and hist.avgCopper and hist.avgCopper > 0 and hist.days >= 1 then
 				local trendStr = ""
 				if hist.trendPct ~= nil then
@@ -893,8 +890,8 @@ function PluribusHiveTooltips:_DoEnrichItemTooltip(tooltip, itemID, stackCount, 
 			end
 		end
 		-- Mean Disenchant Value for equippable green/blue/epic items
-		if cfg.showTooltipDisenchant ~= false and _G.PluribusHiveAuctionator and _G.PluribusHiveAuctionator.CalculateMeanDisenchantValue then
-			local deInfo = _G.PluribusHiveAuctionator:CalculateMeanDisenchantValue(itemID)
+		if cfg.showTooltipDisenchant ~= false and _G.PluribusMarket and _G.PluribusMarket.CalculateMeanDisenchantValue then
+			local deInfo = _G.PluribusMarket:CalculateMeanDisenchantValue(itemID)
 			if deInfo and deInfo.meanCopper and deInfo.meanCopper > 0 then
 				local dealTag = (price and price.copper and price.copper > 0 and price.copper < deInfo.meanCopper)
 					and " |cff4ade80(DE Deal!)|r" or ""
