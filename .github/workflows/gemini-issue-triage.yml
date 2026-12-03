@@ -17,9 +17,10 @@ concurrency:
 
 jobs:
   triage:
-    # Skip comments written by bots to prevent infinite loops
+    # Skip auto-created CI failure issues and bot comments to prevent duplicate work & loops
     if: >-
-      github.event_name == 'issues' ||
+      (github.event_name == 'issues' &&
+       !contains(github.event.issue.body || '', '<!-- pluribus-ci-failure -->')) ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request == null &&
        github.event.comment.user.type != 'Bot' &&
@@ -37,8 +38,6 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: "npm"
-          cache-dependency-path: scripts/gemini-agent/package.json
 
       - name: Install Gemini Agent dependencies
         run: npm install --prefix scripts/gemini-agent --no-audit --no-fund

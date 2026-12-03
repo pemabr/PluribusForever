@@ -11,6 +11,8 @@ on:
 
 permissions:
   contents: read
+  issues: write
+  actions: write
 
 concurrency:
   group: pluribus-ci-quality-gate-${{ github.ref }}
@@ -29,17 +31,71 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: "npm"
-          cache-dependency-path: package.json
 
       - name: Install simulator dependencies
         run: npm install --no-audit --no-fund
 
       - name: Run CurseForge Policy & Moderation Compliance Audit
-        run: npm run test:curseforge
+        id: cf
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm run test:curseforge 2>&1 | tee /tmp/cf.log
 
       - name: Run Headless WoW 1.60.1 API Simulator, Combat Lockdown & UI Stress Test
-        run: npm run test:wow
+        id: wow
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm run test:wow 2>&1 | tee /tmp/wow.log
 
       - name: Run Full Unit & Integration Test Suite
-        run: npm test
+        id: unit
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee /tmp/unit.log
+
+      - name: Open/update GitHub Issue & trigger autonomous solver on failure
+        if: >-
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          (steps.cf.outcome != 'success' || steps.wow.outcome != 'success' || steps.unit.outcome != 'success')
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || '' }}
+          CF_OUTCOME: ${{ steps.cf.outcome }}
+          WOW_OUTCOME: ${{ steps.wow.outcome }}
+          UNIT_OUTCOME: ${{ steps.unit.outcome }}
+          CF_LOG_FILE: /tmp/cf.log
+          WOW_LOG_FILE: /tmp/wow.log
+          UNIT_LOG_FILE: /tmp/unit.log
+        run: node scripts/gemini-agent/report-ci-failure.mjs
+
+      - name: Auto-close resolved CI failure issues when all checks pass
+        if: >-
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          steps.cf.outcome == 'success' &&
+          steps.wow.outcome == 'success' &&
+          steps.unit.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: node scripts/gemini-agent/report-ci-failure.mjs --pass
+
+      - name: Fail job if any verification check failed
+        if: >-
+          steps.cf.outcome != 'success' ||
+          steps.wow.outcome != 'success' ||
+          steps.unit.outcome != 'success'
+        run: |
+          echo "Verification failed (cf=${{ steps.cf.outcome }}, wow=${{ steps.wow.outcome }}, unit=${{ steps.unit.outcome }})."
+          exit 1

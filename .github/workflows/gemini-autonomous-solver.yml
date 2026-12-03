@@ -47,8 +47,6 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: "npm"
-          cache-dependency-path: scripts/gemini-agent/package.json
 
       - name: Install Gemini Agent & WoW Simulator dependencies
         run: |

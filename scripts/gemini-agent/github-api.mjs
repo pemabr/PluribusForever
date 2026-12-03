@@ -43,6 +43,9 @@ export function createGitHubClient({
     listIssueComments(issueNumber) {
       return request("GET", `/repos/${owner}/${repo}/issues/${issueNumber}/comments?per_page=100`);
     },
+    createIssue(title, body, labels = []) {
+      return request("POST", `/repos/${owner}/${repo}/issues`, { title, body, labels });
+    },
     addComment(issueNumber, body) {
       return request("POST", `/repos/${owner}/${repo}/issues/${issueNumber}/comments`, { body });
     },

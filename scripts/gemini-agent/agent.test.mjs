@@ -384,3 +384,71 @@ test("Multi-project CurseForge routing resolves TOC, curseforge-projects.json, a
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test("CI failure reporter detects affected addons, builds labeled issue payloads, and blocks infinite bot loops", async () => {
+  const {
+    CI_ISSUE_MARKER,
+    detectAffectedAddonsFromLogs,
+    shouldAutoDispatchSolver,
+    buildFailureIssuePayload,
+  } = await import("./report-ci-failure.mjs");
+
+  const sampleLog = [
+    "[FAIL] PluribusNavigation/Modules/HiveNavigation.lua:142: ADDON_ACTION_BLOCKED during combat lockdown",
+    "[FAIL] PluribusEconomy/Modules/HiveMarket.lua:88: attempt to index field 'price' (a nil value)",
+  ].join("\n");
+
+  const detected = detectAffectedAddonsFromLogs(sampleLog);
+  assert.deepEqual(detected, ["PluribusEconomy", "PluribusNavigation"]);
+
+  const payload = buildFailureIssuePayload({
+    failedChecks: ["WoW 1.60.1 API Simulator"],
+    logExcerpts: { "WoW 1.60.1 API Simulator": sampleLog },
+    sha: "abcdef1234567890",
+    refName: "main",
+    workflowName: "WoW API Simulator & CurseForge Compliance Gate",
+    runUrl: "https://github.com/org/repo/actions/runs/42",
+  });
+  assert.match(payload.title, /\[CI Failure\] WoW 1\.60\.1 API Simulator failed on main \(abcdef1\)/);
+  assert.ok(payload.body.includes(CI_ISSUE_MARKER));
+  assert.ok(payload.body.includes("ADDON_ACTION_BLOCKED"));
+  assert.ok(payload.labels.includes("type:bug"));
+  assert.ok(payload.labels.includes("priority:critical"));
+  assert.ok(payload.labels.includes("status:ready-for-ai"));
+  assert.ok(payload.labels.includes("source:ci-failure"));
+  assert.ok(payload.labels.includes("addon:PluribusNavigation"));
+  assert.ok(payload.labels.includes("addon:PluribusEconomy"));
+
+  // Loop-breaker rules:
+  assert.equal(
+    shouldAutoDispatchSolver({ actor: "human-dev", commitMessage: "feat: tweak map pin", sha: "111222333" }).dispatch,
+    true
+  );
+  assert.equal(
+    shouldAutoDispatchSolver({ actor: "pluribus-gemini-bot[bot]", commitMessage: "fix: patch" }).dispatch,
+    false
+  );
+  assert.equal(
+    shouldAutoDispatchSolver({ actor: "human-dev", commitMessage: "fix(nav): guard combat [ai-solved]" }).dispatch,
+    false
+  );
+  assert.equal(
+    shouldAutoDispatchSolver({
+      actor: "human-dev",
+      commitMessage: "feat: test",
+      existingIssue: { labels: [{ name: "status:ai-in-progress" }], body: "" },
+      sha: "999888777",
+    }).dispatch,
+    false
+  );
+  assert.equal(
+    shouldAutoDispatchSolver({
+      actor: "human-dev",
+      commitMessage: "feat: test",
+      existingIssue: { labels: [{ name: "source:ci-failure" }], body: "commit `abcdef1`" },
+      sha: "abcdef1234567890",
+    }).dispatch,
+    false
+  );
+});
+

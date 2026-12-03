@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
   actions: write
 
 concurrency:
@@ -36,16 +37,42 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "24"
-          cache: "npm"
-          cache-dependency-path: package.json
 
       - name: Install simulator dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Verify CurseForge Compliance & WoW 1.60.1 Runtime Simulator
+      - name: Run CurseForge Compliance Audit
+        id: cf
+        continue-on-error: true
         run: |
-          npm run test:curseforge
-          npm run test:wow
+          set -o pipefail
+          npm run test:curseforge 2>&1 | tee /tmp/cf.log
+
+      - name: Run WoW 1.60.1 Runtime Simulator
+        id: wow
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm run test:wow 2>&1 | tee /tmp/wow.log
+
+      - name: Open/update GitHub Issue & abort DB release if verification failed
+        if: steps.cf.outcome != 'success' || steps.wow.outcome != 'success'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || '' }}
+          CF_OUTCOME: ${{ steps.cf.outcome }}
+          WOW_OUTCOME: ${{ steps.wow.outcome }}
+          CF_LOG_FILE: /tmp/cf.log
+          WOW_LOG_FILE: /tmp/wow.log
+        run: |
+          node scripts/gemini-agent/report-ci-failure.mjs
+          exit 1
 
       - name: Validate TOCs, smart-bump beta version, tag & trigger per-addon CurseForge upload
         env:
