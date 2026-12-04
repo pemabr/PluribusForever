@@ -1,18 +1,18 @@
 {
   "version": 1,
   "pacificDay": "2026-12-04",
-  "updatedAt": "2026-12-04T15:43:41.269Z",
+  "updatedAt": "2026-12-04T18:52:34.970Z",
   "models": {
     "gemini-3.1-flash-lite": {
-      "requestsToday": 2,
-      "promptTokensToday": 23688,
-      "outputTokensToday": 65644,
-      "thoughtTokensToday": 122,
-      "totalTokensToday": 89454,
+      "requestsToday": 6,
+      "promptTokensToday": 88582,
+      "outputTokensToday": 105045,
+      "thoughtTokensToday": 13847,
+      "totalTokensToday": 207474,
       "recentCalls": [
         {
-          "ts": 1796399020313,
-          "tokens": 87324
+          "ts": 1796410351001,
+          "tokens": 53997
         }
       ],
       "cooldownUntil": 0,
@@ -21,14 +21,19 @@
       "lastError": null
     },
     "gemini-4-hydrogen": {
-      "requestsToday": 1,
-      "promptTokensToday": 8448,
-      "outputTokensToday": 79,
-      "thoughtTokensToday": 3629,
-      "totalTokensToday": 12156,
-      "recentCalls": [],
+      "requestsToday": 2,
+      "promptTokensToday": 29510,
+      "outputTokensToday": 2522,
+      "thoughtTokensToday": 5733,
+      "totalTokensToday": 37765,
+      "recentCalls": [
+        {
+          "ts": 1796410279227,
+          "tokens": 25609
+        }
+      ],
       "cooldownUntil": 0,
-      "dailyExhausted": false,
+      "dailyExhausted": true,
       "observedDailyCap": 2,
       "lastError": null
     }
@@ -53,7 +58,7 @@
       }
     }
   ],
-  "runsToday": 3,
+  "runsToday": 4,
   "solvedIssuesToday": 0,
   "proactiveRunsToday": 0,
   "auditCursor": 6
