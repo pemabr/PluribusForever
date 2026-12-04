@@ -136,6 +136,6 @@ local CompatibilityMatrix = {
 	testResults = {}, -- {testName = {passed = bool, details = ""}}
 }
 
-_G.PluribusCompatibilityMatrix = CompatibilityMatrix
+
 
 
