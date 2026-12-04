@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-04T19:11:51.042Z",
+  "lessons": [
+    {
+      "id": "inv-lua51",
+      "kind": "invariant",
+      "addons": [
+        "PluribusCore"
+      ],
+      "files": [],
+      "symbols": [
+        "Lua51",
+        "math.floor"
+      ],
+      "summary": "Warcraft Forever 1.60.1 runs strict Lua 5.1 (no '//' integer division, no 'goto', no bitwise operators).",
+      "rootCause": "Lua 5.2+ syntax causes immediate load errors in WoW 1.60.1.",
+      "solutionPattern": "Use math.floor(a / b), standard Lua 5.1 loops/guards, and bit/bit32 guards where applicable.",
+      "issueNumber": 0,
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "inv-combat-lockdown",
+      "kind": "invariant",
+      "addons": [
+        "PluribusCore",
+        "PluribusHealer",
+        "PluribusRaid"
+      ],
+      "files": [],
+      "symbols": [
+        "InCombatLockdown",
+        "SecureActionButtonTemplate",
+        "SetRaidTarget",
+        "CheckInteractDistance"
+      ],
+      "summary": "Never mutate protected/secure frames or call CheckInteractDistance/SetRaidTarget unsafely in combat.",
+      "rootCause": "Triggers ADDON_ACTION_BLOCKED or ADDON_ACTION_FORBIDDEN taint errors during raid/combat encounters.",
+      "solutionPattern": "Guard frame mutations with `not (InCombatLockdown and InCombatLockdown())`, use SecureActionButtonTemplate `/tm` macros for raid markers, and use spell-range APIs in combat.",
+      "issueNumber": 0,
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "inv-worldmap-child",
+      "kind": "invariant",
+      "addons": [
+        "PluribusNavigation"
+      ],
+      "files": [
+        "PluribusNavigation/Modules/HiveNavigation.lua"
+      ],
+      "symbols": [
+        "WorldMapFrame",
+        "ScrollContainer",
+        "OnMouseDown",
+        "OnMouseUp"
+      ],
+      "summary": "NEVER hook OnMouseDown or OnMouseUp on WorldMapFrame.ScrollContainer.Child.",
+      "rootCause": "Intercepting mouse events on Blizzard's ScrollContainer.Child breaks native WorldMap zone clicking.",
+      "solutionPattern": "Attach map overlays/tooltips without hooking OnMouseDown/OnMouseUp on ScrollContainer.Child.",
+      "issueNumber": 0,
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "inv-sandbox-db",
+      "kind": "invariant",
+      "addons": [
+        "PluribusDB",
+        "PluribusNavigation"
+      ],
+      "files": [
+        "PluribusNavigation/Data/ExtractedNavMesh.lua"
+      ],
+      "symbols": [
+        "PluribusDB",
+        "ExtractedNavMesh"
+      ],
+      "summary": "Never edit files inside PluribusDB/ or PluribusNavigation/Data/ExtractedNavMesh.lua directly.",
+      "rootCause": "Generated locally on maintainer's PC from game files; direct edits are blocked by patcher sandbox.",
+      "solutionPattern": "Fix DB/NavMesh generation bugs in tools/*.py or handle compatibility in the runtime consumer addon.",
+      "issueNumber": 0,
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "auditedFiles": {},
+  "stats": {
+    "totalTokensSavedEstimate": 158586,
+    "fileLocateCallsSkipped": 1,
+    "unchangedFilesSkipped": 0,
+    "lessonsRecorded": 0
+  }
+}
