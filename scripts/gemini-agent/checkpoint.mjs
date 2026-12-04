@@ -236,3 +236,45 @@ export function buildPaidNeonRequestConfig({
   return { modelId, thinkingLevel: normalizedLevel, config };
 }
 
+/**
+ * Caps output tokens per task so lightweight models (e.g. Flash-Lite MINIMAL) can never enter
+ * a 200K-char runaway repetition loop that truncates JSON and burns daily free-tier quota.
+ */
+export function getMaxOutputTokensForTask(task = "solve") {
+  if (task === "triage" || task === "classify" || task === "info_check" || task === "file_locate" || task === "changelog") {
+    return 8192;
+  }
+  if (task === "solve_draft" || task === "solve_review" || task === "proactive_scan" || task === "continuous_audit") {
+    return 16384;
+  }
+  return 32768;
+}
+
+/**
+ * Safely parses structured JSON model output, stripping accidental markdown fences and tagging
+ * truncated/malformed JSON with `code = "INVALID_MODEL_JSON"` so callers can cascade/retry cleanly.
+ */
+export function parseModelJson(rawText, { finishReason = "" } = {}) {
+  let cleaned = String(rawText ?? "").trim();
+  if (cleaned.startsWith("```")) {
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  }
+  if (!cleaned) {
+    const err = new SyntaxError("Model returned empty JSON output.");
+    err.code = "INVALID_MODEL_JSON";
+    err.finishReason = finishReason;
+    throw err;
+  }
+  try {
+    return JSON.parse(cleaned);
+  } catch (parseErr) {
+    const reasonNote = finishReason ? ` (finishReason=${finishReason})` : "";
+    const err = new SyntaxError(
+      `Malformed/truncated JSON from model${reasonNote} [len=${cleaned.length}]: ${parseErr.message}`
+    );
+    err.code = "INVALID_MODEL_JSON";
+    err.finishReason = finishReason;
+    err.cause = parseErr;
+    throw err;
+  }
+}

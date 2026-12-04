@@ -624,7 +624,10 @@ test("WIP branch manager saves partial edits and .ai-wip/handoff.json across pau
   assert.equal(fs.readFileSync(path.join(tmp, "PluribusCore", "Init.lua"), "utf8"), "local x = 1\n");
   assert.equal(fs.existsSync(path.join(tmp, WIP_HANDOFF_REL)), false);
 
-  // 4. Resume WIP branch -> reads `.ai-wip/handoff.json`, sees partial diff & changed files (excluding .ai-wip)
+  // 4. Resume WIP branch -> reads `.ai-wip/handoff.json`, sees partial diff & changed files (excluding .ai-wip, node_modules & lockfiles)
+  fs.mkdirSync(path.join(tmp, "node_modules", "foo"), { recursive: true });
+  fs.writeFileSync(path.join(tmp, "node_modules", "foo", "index.js"), "module.exports = 1;\n", "utf8");
+  fs.writeFileSync(path.join(tmp, "package-lock.json"), "{}\n", "utf8");
   const b2 = prepareIssueWipBranch(tmp, 42);
   assert.equal(b2.resumedFromRemote, true);
   assert.equal(b2.handoff.completedFreeAttempts, 1);
@@ -815,8 +818,8 @@ test("Paid Neon Plan Mode builds compliant gemini-decision-1 requests, interpret
     normalizeDecisionModelId,
     buildPlanDecisionRequest,
     interpretPlanDecisions,
+    evaluateWithDecisionModel,
   } = await import("./decisions.mjs");
-  const { evaluateWithDecisionModel } = await import("./gemini-client.mjs");
 
   assert.equal(DEFAULT_DECISION_MODEL, "gemini-decision-1");
   assert.equal(normalizeDecisionModelId("models/gemini-decision-1"), "gemini-decision-1");
@@ -996,6 +999,31 @@ test("Free-tier fast-draft and stronger-model review routes save scarce Hydrogen
   assert.equal(scarceReview[0].model, "gemini-3.1-flash-lite");
   assert.equal(scarceReview[0].thinkingLevel, THINKING_LEVELS.HIGH);
 });
+
+test("Model JSON parser handles fenced JSON, tags truncated/unterminated JSON as INVALID_MODEL_JSON, and caps output tokens per task", async () => {
+  const { parseModelJson, getMaxOutputTokensForTask } = await import("./checkpoint.mjs");
+
+  assert.equal(getMaxOutputTokensForTask("file_locate"), 8192);
+  assert.equal(getMaxOutputTokensForTask("solve_draft"), 16384);
+  assert.equal(getMaxOutputTokensForTask("solve"), 32768);
+
+  assert.deepEqual(parseModelJson('{"edits":[]}'), { edits: [] });
+  assert.deepEqual(parseModelJson("```json\n{\"summary\":\"ok\",\"edits\":[]}\n```"), {
+    summary: "ok",
+    edits: [],
+  });
+
+  // Simulated Flash-Lite MAX_TOKENS unterminated string truncation
+  assert.throws(
+    () => parseModelJson('{"summary":"runaway","edits":[{"replace":"' + "a".repeat(2000), { finishReason: "MAX_TOKENS" }),
+    (err) => err instanceof SyntaxError && err.code === "INVALID_MODEL_JSON" && /MAX_TOKENS/.test(err.message)
+  );
+  assert.throws(
+    () => parseModelJson("   "),
+    (err) => err instanceof SyntaxError && err.code === "INVALID_MODEL_JSON"
+  );
+});
+
 
 
 

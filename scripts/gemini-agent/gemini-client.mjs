@@ -12,8 +12,10 @@ import {
   DEFAULT_PAID_THINKING_LEVEL,
   buildPaidNeonRequestConfig,
   classifyPaidApiError,
+  getMaxOutputTokensForTask,
+  parseModelJson,
 } from "./checkpoint.mjs";
-import { DEFAULT_DECISION_MODEL, normalizeDecisionModelId } from "./decisions.mjs";
+export { evaluateWithDecisionModel } from "./decisions.mjs";
 
 const THINKING_ENUM_MAP = {
   MINIMAL: ThinkingLevel.MINIMAL,
@@ -178,6 +180,7 @@ export async function generateWithBudget({
 
     const requestConfig = {
       systemInstruction,
+      maxOutputTokens: getMaxOutputTokensForTask(task),
     };
 
     const thinkingEnum = THINKING_ENUM_MAP[choice.thinkingLevel];
@@ -208,6 +211,7 @@ export async function generateWithBudget({
         );
 
         const text = (response.text ?? "").trim();
+        const finishReason = String(response?.candidates?.[0]?.finishReason || "");
         const usage = response.usageMetadata || {
           promptTokenCount: estimatedTokens,
           candidatesTokenCount: Math.ceil(text.length / 4),
@@ -217,7 +221,7 @@ export async function generateWithBudget({
 
         let parsed = null;
         if (responseSchema) {
-          parsed = JSON.parse(text || "{}");
+          parsed = parseModelJson(text, { finishReason });
         }
 
         return {
@@ -263,10 +267,15 @@ export async function generateWithBudget({
           break;
         }
 
-        // JSON parse failure on schema output: retry once with same model before cascading
-        if (err instanceof SyntaxError && retry === 0) {
-          console.warn(`[Router] Invalid JSON from ${modelId}, retrying once...`);
-          continue;
+        // JSON parse/truncation failure on schema output: retry once, then cascade to the next stronger model!
+        if (err instanceof SyntaxError || err?.code === "INVALID_MODEL_JSON") {
+          err.code = "INVALID_MODEL_JSON";
+          if (retry === 0) {
+            console.warn(`[Router] Malformed/truncated JSON from ${modelId} (${msg.slice(0, 160)}), retrying once...`);
+            continue;
+          }
+          console.warn(`[Router] Repeated malformed/truncated JSON from ${modelId}; cascading to next model in route.`);
+          break;
         }
 
         throw err;
@@ -306,6 +315,7 @@ export async function generateWithPaidModel({
   const normalizedLevel = built.thinkingLevel;
   const requestConfig = {
     ...built.config,
+    maxOutputTokens: getMaxOutputTokensForTask("solve"),
     thinkingConfig: {
       thinkingLevel: THINKING_ENUM_MAP[normalizedLevel] || THINKING_ENUM_MAP.HIGH,
     },
@@ -327,6 +337,7 @@ export async function generateWithPaidModel({
       );
 
       const text = (response.text ?? "").trim();
+      const finishReason = String(response?.candidates?.[0]?.finishReason || "");
       const usage = response.usageMetadata || {
         promptTokenCount: 0,
         candidatesTokenCount: Math.ceil(text.length / 4),
@@ -338,7 +349,7 @@ export async function generateWithPaidModel({
 
       let parsed = null;
       if (responseSchema) {
-        parsed = JSON.parse(text || "{}");
+        parsed = parseModelJson(text, { finishReason });
       }
 
       return {
@@ -397,8 +408,9 @@ export async function generateWithPaidModel({
         }
       }
 
-      if (err instanceof SyntaxError && retry === 0) {
-        console.warn(`[Paid Escalation] Invalid JSON from ${modelId}, retrying once...`);
+      if ((err instanceof SyntaxError || err?.code === "INVALID_MODEL_JSON") && retry === 0) {
+        err.code = "INVALID_MODEL_JSON";
+        console.warn(`[Paid Escalation] Malformed/truncated JSON from ${modelId}, retrying once...`);
         continue;
       }
 
@@ -408,85 +420,3 @@ export async function generateWithPaidModel({
 
   throw lastError || new Error(`Paid escalation call to ${modelId} failed.`);
 }
-
-/**
- * Calls the Gemini Decisions API (`ai.decisions.create` on `v1beta`) with bare `gemini-decision-1`
- * to evaluate calibrated yes/no (`noul`), choice (`choice`), and rubric (`score`) questions with
- * zero output tokens. Never fabricates heuristic answers if the API fails.
- */
-export async function evaluateWithDecisionModel({
-  decisionsAi,
-  budgetState,
-  model = process.env.GEMINI_DECISION_MODEL || DEFAULT_DECISION_MODEL,
-  input,
-  questions,
-  timeoutMs = 2 * 60_000,
-}) {
-  if (!decisionsAi || !decisionsAi.decisions || typeof decisionsAi.decisions.create !== "function") {
-    throw new Error("Decisions API client is not configured (requires @google/genai >= 3.2.0 with apiVersion: 'v1beta').");
-  }
-
-  const modelId = normalizeDecisionModelId(model);
-  console.log(`[Decision Model] Calling ${modelId} (${Object.keys(questions || {}).length} calibrated question(s), v1beta)...`);
-
-  let lastError = null;
-  for (let retry = 0; retry < 2; retry++) {
-    try {
-      const response = await withCallTimeout(
-        decisionsAi.decisions.create({
-          model: modelId,
-          input,
-          questions,
-        }),
-        timeoutMs,
-        `decisions.create(${modelId})`
-      );
-
-      const usage = {
-        promptTokenCount: Number(response?.usage?.total_input_tokens ?? response?.usageMetadata?.promptTokenCount ?? 0),
-        candidatesTokenCount: Number(response?.usage?.total_output_tokens ?? 0),
-        thoughtsTokenCount: 0,
-        totalTokenCount: Number(response?.usage?.total_tokens ?? response?.usage?.total_input_tokens ?? 0),
-      };
-      if (budgetState) {
-        recordPaidUsage(budgetState, modelId, usage, new Date());
-      }
-
-      return {
-        model: modelId,
-        response,
-        usage,
-      };
-    } catch (err) {
-      lastError = err;
-      const msg = String(err?.message || err || "");
-      const status = err?.status || err?.code;
-
-      if (err?.code === "CALL_TIMEOUT") throw err;
-
-      const kind = classifyPaidApiError(err);
-      if (kind === "PAID_KEY_UNAVAILABLE") {
-        const keyErr = new Error(`Decision model API key unavailable or invalid for ${modelId}: ${msg.slice(0, 200)}`);
-        keyErr.code = "PAID_KEY_UNAVAILABLE";
-        throw keyErr;
-      }
-      if (kind === "PAID_QUOTA_EXHAUSTED") {
-        if (budgetState) {
-          recordPaidQuotaExhausted(budgetState, modelId, msg, new Date());
-        }
-        const quotaErr = new Error(`Decision model quota reached for ${modelId}: ${msg.slice(0, 200)}`);
-        quotaErr.code = "PAID_QUOTA_EXHAUSTED";
-        throw quotaErr;
-      }
-      if ((status === 503 || status === 500 || msg.includes("503") || msg.includes("UNAVAILABLE")) && retry === 0) {
-        await sleep(5000);
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  throw lastError || new Error(`Decision model call to ${modelId} failed.`);
-}
-
-
