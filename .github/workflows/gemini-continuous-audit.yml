@@ -56,12 +56,14 @@ jobs:
           npm install --no-audit --no-fund
           npm install --prefix scripts/gemini-agent --no-audit --no-fund
 
-      - name: Load persistent Gemini token budget ledger & audit cursor
+      - name: Load persistent Gemini budget ledger, code index & audit memory
         run: |
           mkdir -p .ai-state
           if git ls-remote --exit-code --heads origin pluribus-ai-state >/dev/null 2>&1; then
             git fetch origin pluribus-ai-state:refs/remotes/origin/pluribus-ai-state --depth=1
-            git show origin/pluribus-ai-state:budget.json > .ai-state/budget.json 2>/dev/null || true
+            for state_file in budget.json code-index.json memory.json; do
+              git show "origin/pluribus-ai-state:${state_file}" > ".ai-state/${state_file}" 2>/dev/null || rm -f ".ai-state/${state_file}"
+            done
           fi
 
       - name: Scan rotating codebase batch for bugs & optimization opportunities (free tier only)
@@ -71,6 +73,8 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           REPO_ROOT: ${{ github.workspace }}
           BUDGET_STATE_FILE: ${{ github.workspace }}/.ai-state/budget.json
+          CODE_INDEX_FILE: ${{ github.workspace }}/.ai-state/code-index.json
+          MEMORY_STATE_FILE: ${{ github.workspace }}/.ai-state/memory.json
           AUDIT_FOCUS_ADDON: ${{ github.event.inputs.focus_addon || '' }}
           AUDIT_FOCUS_MODE: ${{ github.event.inputs.focus_mode || 'all' }}
           AUDIT_MAX_NEW_PER_RUN: ${{ github.event.inputs.max_new_issues || vars.AUDIT_MAX_NEW_PER_RUN || '2' }}
@@ -83,24 +87,32 @@ jobs:
           GEMINI_MODEL_TIERS_JSON: ${{ vars.GEMINI_MODEL_TIERS_JSON || '' }}
         run: node scripts/gemini-agent/continuous-audit.mjs
 
-      - name: Persist updated Gemini token budget ledger & audit cursor
-        if: always() && hashFiles('.ai-state/budget.json') != ''
+      - name: Persist updated Gemini budget ledger, code index & audit memory
+        if: always() && (hashFiles('.ai-state/budget.json') != '' || hashFiles('.ai-state/code-index.json') != '' || hashFiles('.ai-state/memory.json') != '')
         run: |
           git config user.name "pluribus-gemini-bot[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           STATE_DIR=$(mktemp -d)
-          cp .ai-state/budget.json "$STATE_DIR/budget.json"
+          for state_file in budget.json code-index.json memory.json; do
+            if [ -f ".ai-state/${state_file}" ]; then
+              cp ".ai-state/${state_file}" "$STATE_DIR/${state_file}"
+            fi
+          done
           if git ls-remote --exit-code --heads origin pluribus-ai-state >/dev/null 2>&1; then
             git fetch origin pluribus-ai-state --depth=1
             git worktree add "$STATE_DIR/wt" origin/pluribus-ai-state --detach
           else
             git worktree add --orphan -b pluribus-ai-state "$STATE_DIR/wt"
           fi
-          cp "$STATE_DIR/budget.json" "$STATE_DIR/wt/budget.json"
+          for state_file in budget.json code-index.json memory.json; do
+            if [ -f "$STATE_DIR/${state_file}" ]; then
+              cp "$STATE_DIR/${state_file}" "$STATE_DIR/wt/${state_file}"
+            fi
+          done
           cd "$STATE_DIR/wt"
-          git add budget.json
+          git add budget.json code-index.json memory.json 2>/dev/null || git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "chore(budget): update Gemini ledger & continuous audit cursor"
+            git commit -m "chore(ai-state): update Gemini budget ledger, code index & audit memory"
             git push origin HEAD:refs/heads/pluribus-ai-state || (git fetch origin pluribus-ai-state --depth=1 && git push --force-with-lease origin HEAD:refs/heads/pluribus-ai-state)
           fi
           cd "${{ github.workspace }}"

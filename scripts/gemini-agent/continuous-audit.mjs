@@ -21,6 +21,19 @@ import { getModelCatalog, loadBudgetState, saveBudgetState, formatBudgetMarkdown
 import { createGitHubClient } from "./github-api.mjs";
 import { ADDON_DIRS } from "./lua-validator.mjs";
 import { isAllowedEditPath } from "./patcher.mjs";
+import { isTransientUnavailableError } from "./checkpoint.mjs";
+import {
+  buildOrUpdateCodeIndex,
+  filterUnauditedOrChangedFiles,
+  formatMemoryIndexMarkdown,
+  loadCodeIndex,
+  loadMemoryState,
+  markFilesAudited,
+  recordMemorySavings,
+  retrieveRelevantMemory,
+  saveCodeIndex,
+  saveMemoryState,
+} from "./memory-index.mjs";
 import { runWowSimulation } from "../../tools/wow-simulator/run_wow_sim.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -348,6 +361,8 @@ async function main() {
   };
 
   const budgetFile = process.env.BUDGET_STATE_FILE || path.resolve(".ai-state/budget.json");
+  const codeIndexFile = process.env.CODE_INDEX_FILE || path.resolve(".ai-state/code-index.json");
+  const memoryStateFile = process.env.MEMORY_STATE_FILE || path.resolve(".ai-state/memory.json");
   const focusAddon = String(process.env.AUDIT_FOCUS_ADDON || "").trim();
   const focusMode = String(process.env.AUDIT_FOCUS_MODE || "all").trim().toLowerCase();
   const maxOpenAudit = Math.max(1, Number(process.env.AUDIT_MAX_OPEN_ISSUES || DEFAULT_MAX_OPEN_AUDIT_ISSUES));
@@ -357,8 +372,17 @@ async function main() {
 
   const catalog = getModelCatalog(process.env);
   const budgetState = loadBudgetState(budgetFile, new Date(), catalog);
+  let codeIndex = loadCodeIndex(codeIndexFile);
+  const memoryState = loadMemoryState(memoryStateFile, new Date());
+  const runSavings = { tokensSaved: 0, unchangedFilesSkipped: 0 };
 
   try {
+    const indexUpdate = buildOrUpdateCodeIndex(REPO_ROOT, codeIndex, new Date());
+    codeIndex = indexUpdate.index;
+    console.log(
+      `[Index] ${indexUpdate.stats.totalFiles} files indexed (${indexUpdate.stats.reused} reused via SHA-256, ${indexUpdate.stats.reindexed} updated).`
+    );
+
     const gh = createGitHubClient();
     const openIssues = await gh.listOpenIssues();
 
@@ -368,13 +392,44 @@ async function main() {
     });
     if (!bp.shouldScan) {
       console.log(`[Continuous Audit] Skipping scan: ${bp.reason}`);
-      appendSummary(`### Continuous Bug & Optimization Audit: Skipped (Backpressure)\n- ${bp.reason}\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`);
+      appendSummary(
+        `### Continuous Bug & Optimization Audit: Skipped (Backpressure)\n- ${bp.reason}\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState, runSavings)}`
+      );
       return;
     }
 
     const allFiles = listAuditableFiles(REPO_ROOT);
+    let candidateFiles = allFiles;
+    if (!focusAddon) {
+      const { due, skipped } = filterUnauditedOrChangedFiles(allFiles, {
+        index: codeIndex,
+        memory: memoryState,
+        now: new Date(),
+      });
+      if (skipped.length > 0) {
+        const estSaved = skipped.reduce((acc, f) => acc + Math.round((f.bytes || 4000) / 3.8), 0);
+        runSavings.unchangedFilesSkipped = skipped.length;
+        runSavings.tokensSaved += estSaved;
+        recordMemorySavings(memoryState, {
+          unchangedFilesSkipped: skipped.length,
+          tokensSaved: estSaved,
+        });
+        console.log(
+          `[Memory] Skipping ${skipped.length} unchanged, recently audited file(s) (~${estSaved} est. tokens saved).`
+        );
+      }
+      if (due.length === 0) {
+        console.log("[Continuous Audit] All auditable files are unchanged since their last clean audit — 0 API tokens spent.");
+        appendSummary(
+          `### Continuous Bug & Optimization Audit: All Files Fresh & Unchanged (0 Tokens Spent)\n- Skipped ${skipped.length} unchanged file(s) using SHA-256 audit memory.\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState, runSavings)}`
+        );
+        return;
+      }
+      candidateFiles = due;
+    }
+
     const currentCursor = Number(budgetState.auditCursor) || 0;
-    const { selected, nextCursor } = selectRotatingAuditBatch(allFiles, {
+    const { selected, nextCursor } = selectRotatingAuditBatch(candidateFiles, {
       cursor: currentCursor,
       batchSize: DEFAULT_FILES_PER_BATCH,
       maxBatchChars: 85_000,
@@ -410,6 +465,13 @@ async function main() {
       })
       .join("\n\n");
 
+    const memoryCtx = retrieveRelevantMemory(memoryState, {
+      addons: selected.map((f) => codeIndex.files[f.path]?.addon).filter(Boolean),
+      files: selected.map((f) => f.path),
+      maxLessons: 5,
+      maxChars: 1400,
+    });
+
     const focusHint =
       focusMode === "bugs"
         ? "Focus strictly on concrete bugs, nil dereferences, combat lockdown violations, and Lua 5.1 hazards."
@@ -439,6 +501,7 @@ async function main() {
       ].join("\n"),
       contents: [
         simTelemetry,
+        memoryCtx.markdown || "",
         `Scanned Batch (${selected.map((f) => f.path).join(", ")}):`,
         filesContent,
       ]
@@ -466,6 +529,18 @@ async function main() {
       console.log(`[Continuous Audit] Created issue #${created.number}: ${payload.title}`);
     }
 
+    // Record SHA-256 hashes of audited files so future runs skip them until their content actually changes!
+    const findingFileSet = new Set(curated.map((c) => c.file));
+    markFilesAudited(
+      memoryState,
+      selected.map((f) => ({
+        path: f.path,
+        hash: codeIndex.files[f.path]?.hash || f.hash || "",
+        status: findingFileSet.has(f.path) ? "findings_opened" : "clean",
+      })),
+      new Date()
+    );
+
     // If a high or critical bug was discovered, immediately dispatch the solver so it starts right away!
     const urgent = createdIssues.find((i) => i.priority === "critical" || i.priority === "high");
     if (urgent) {
@@ -489,19 +564,30 @@ async function main() {
         res.parsed?.summary ? `- **Audit summary:** ${res.parsed.summary}` : "",
         "",
         formatBudgetMarkdown(budgetState, new Date(), catalog),
+        "",
+        formatMemoryIndexMarkdown(codeIndex, memoryState, runSavings),
       ]
         .filter(Boolean)
         .join("\n")
     );
   } catch (err) {
-    if (err.code === "BUDGET_EXHAUSTED") {
+    if (err?.code === "BUDGET_EXHAUSTED") {
       console.log("[Continuous Audit] Free-tier daily quota exhausted; will resume automatically after PT midnight.");
       appendSummary(`### Continuous Audit: Paused (Daily Free Quota Exhausted)\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`);
+      return;
+    }
+    if (isTransientUnavailableError(err)) {
+      console.warn(`[Continuous Audit] Gemini API temporarily unavailable (503/high demand): ${err.message}; exiting cleanly.`);
+      appendSummary(
+        `### Continuous Audit: Deferred (Gemini API Temporarily Unavailable / 503)\n- Will resume cleanly on the next scheduled audit sweep.\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`
+      );
       return;
     }
     throw err;
   } finally {
     saveBudgetState(budgetFile, budgetState, new Date());
+    saveCodeIndex(codeIndexFile, codeIndex, new Date());
+    saveMemoryState(memoryStateFile, memoryState, new Date());
   }
 }
 

@@ -10,8 +10,20 @@ import {
 import { createGeminiClient, generateWithBudget } from "./gemini-client.mjs";
 import { createGitHubClient } from "./github-api.mjs";
 import { ADDON_DIRS } from "./lua-validator.mjs";
+import { isTransientUnavailableError } from "./checkpoint.mjs";
+import {
+  buildOrUpdateCodeIndex,
+  formatMemoryIndexMarkdown,
+  loadCodeIndex,
+  loadMemoryState,
+  queryCodeIndex,
+  retrieveRelevantMemory,
+  saveCodeIndex,
+  saveMemoryState,
+} from "./memory-index.mjs";
 
 const AGENT_MARKER = "<!-- pluribus-gemini-agent -->";
+const REPO_ROOT = path.resolve(process.env.REPO_ROOT || process.cwd());
 
 const LABEL_STYLES = {
   "priority:critical": { color: "b60205", desc: "Crash, game-breaking bug, or severe taint/lockdown issue" },
@@ -80,6 +92,8 @@ function appendSummary(md) {
 async function main() {
   const issueNumber = Number(process.env.ISSUE_NUMBER);
   const budgetFile = process.env.BUDGET_STATE_FILE || path.resolve(".ai-state/budget.json");
+  const codeIndexFile = process.env.CODE_INDEX_FILE || path.resolve(".ai-state/code-index.json");
+  const memoryStateFile = process.env.MEMORY_STATE_FILE || path.resolve(".ai-state/memory.json");
   const defaultBranch = process.env.DEFAULT_BRANCH || "main";
   const commentAuthorType = process.env.COMMENT_AUTHOR_TYPE || "";
   const commentBody = process.env.COMMENT_BODY || "";
@@ -97,6 +111,8 @@ async function main() {
 
   const catalog = getModelCatalog(process.env);
   const budgetState = loadBudgetState(budgetFile, new Date(), catalog);
+  let codeIndex = loadCodeIndex(codeIndexFile);
+  const memoryState = loadMemoryState(memoryStateFile, new Date());
   const gh = createGitHubClient();
   const ai = createGeminiClient();
 
@@ -122,6 +138,29 @@ async function main() {
       })
       .join("\n\n---\n\n");
 
+    // Refresh zero-token SHA-256 code index & extract deterministic file/addon hints
+    const indexUpdate = buildOrUpdateCodeIndex(REPO_ROOT, codeIndex, new Date());
+    codeIndex = indexUpdate.index;
+    const indexQuery = queryCodeIndex(codeIndex, {
+      title: issue.title,
+      body: issue.body,
+      threadText,
+      maxFiles: 5,
+    });
+    const matchedHintLines = indexQuery.topFiles.map(
+      (f) =>
+        `- ${f.path} (addon=${f.addon || "tools"}, score=${f.score}${
+          f.matchedSymbols?.length ? `, symbols=${f.matchedSymbols.slice(0, 4).map((s) => s.name).join(",")}` : ""
+        })`
+    );
+    const memoryCtx = retrieveRelevantMemory(memoryState, {
+      addons: indexQuery.topFiles.map((f) => f.addon).filter(Boolean),
+      files: indexQuery.topFiles.map((f) => f.path),
+      queryText: `${issue.title}\n${(issue.body || "").slice(0, 1500)}`,
+      maxLessons: 3,
+      maxChars: 900,
+    });
+
     const alreadyAskedInfo = comments.some(
       (c) => c.body?.includes(AGENT_MARKER) && c.body?.includes("<!-- needs-info -->")
     );
@@ -142,8 +181,12 @@ async function main() {
       "",
       threadText ? `Comment Thread:\n${threadText}` : "Comment Thread: (none)",
       "",
+      matchedHintLines.length > 0 ? `Zero-Token Code Index Matches:\n${matchedHintLines.join("\n")}` : "",
+      memoryCtx.markdown || "",
       `Valid Pluribus Addon Directories: ${ADDON_DIRS.join(", ")}`,
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     const systemInstruction = [
       "You are the autonomous triage engineer for the Pluribus WoW Addon Suite (Warcraft Forever 1.60.1, Interface 16001, Lua 5.1).",
@@ -210,7 +253,9 @@ async function main() {
         issueNumber,
         `${AGENT_MARKER}\n${data.responseMessage}\n\n<sub>Triaged via \`${res.model}\` · ${labelsToAdd.map((l) => `\`${l}\``).join(" ")}</sub>`
       );
-      appendSummary(`### Triage #${issueNumber}: Answered Question\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`);
+      appendSummary(
+        `### Triage #${issueNumber}: Answered Question\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState)}`
+      );
       return;
     }
 
@@ -234,7 +279,9 @@ async function main() {
         issueNumber,
         `${AGENT_MARKER}\n<!-- needs-info -->\n${askBody}${checklist}\n\n<sub>Once you reply with these details, I will automatically pick up this issue and implement a fix. (\`${res.model}\`)</sub>`
       );
-      appendSummary(`### Triage #${issueNumber}: Requested More Info\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`);
+      appendSummary(
+        `### Triage #${issueNumber}: Requested More Info\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState)}`
+      );
       return;
     }
 
@@ -255,11 +302,25 @@ async function main() {
     }
 
     appendSummary(
-      `### Triage #${issueNumber}: Dispatched Autonomous Solver\nLabels: ${labelsToAdd.map((l) => `\`${l}\``).join(", ")}\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`
+      `### Triage #${issueNumber}: Dispatched Autonomous Solver\nLabels: ${labelsToAdd.map((l) => `\`${l}\``).join(", ")}\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState)}`
     );
+  } catch (err) {
+    if (err?.code === "BUDGET_EXHAUSTED") {
+      console.log("[Triage] Daily free-tier quota exhausted; issue will be picked up cleanly after quota reset.");
+      appendSummary(`### Triage #${issueNumber}: Deferred (Daily Free Quota Exhausted)\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`);
+      return;
+    }
+    if (isTransientUnavailableError(err)) {
+      console.warn(`[Triage] Gemini API temporarily unavailable (503/high demand): ${err.message}; exiting cleanly.`);
+      appendSummary(`### Triage #${issueNumber}: Deferred (Gemini API Temporarily Unavailable / 503)\n- Will retry cleanly on the next event or scheduled solver sweep.\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`);
+      return;
+    }
+    throw err;
   } finally {
     budgetState.runsToday = (budgetState.runsToday || 0) + 1;
     saveBudgetState(budgetFile, budgetState, new Date());
+    saveCodeIndex(codeIndexFile, codeIndex, new Date());
+    saveMemoryState(memoryStateFile, memoryState, new Date());
   }
 }
 

@@ -25,6 +25,62 @@ export function isAllowedEditPath(relPath) {
   return ALLOWED_ROOT_PREFIXES.some((prefix) => normalized.startsWith(prefix));
 }
 
+function normalizeLineForFlexibleMatch(line) {
+  return String(line ?? "")
+    .replace(/\r$/, "")
+    .replace(/^[\t ]+/, "")
+    .replace(/[\t ]+$/, "");
+}
+
+/**
+ * Safe fallback when exact `indexOf(search)` misses solely because Lua files use tabs
+ * while the model emitted spaces (or trailing spaces/CRLF differed).
+ * ONLY succeeds when there is a single unambiguous match in the file.
+ */
+function findUniqueFlexibleSpan(content, search) {
+  const searchLines = String(search ?? "").replace(/\r\n/g, "\n").split("\n");
+  // Trim leading/trailing empty lines only if search has >= 2 non-empty lines
+  const normSearch = searchLines.map(normalizeLineForFlexibleMatch);
+  if (normSearch.every((l) => l === "")) return { kind: "not_found" };
+
+  // Build line start/end offsets in `content`
+  const lineOffsets = [];
+  let pos = 0;
+  const rawLines = content.split("\n");
+  for (let i = 0; i < rawLines.length; i++) {
+    const start = pos;
+    const end = pos + rawLines[i].length;
+    lineOffsets.push({ start, end, norm: normalizeLineForFlexibleMatch(rawLines[i]) });
+    pos = end + 1; // +1 for '\n'
+  }
+
+  const m = normSearch.length;
+  if (m > lineOffsets.length) return { kind: "not_found" };
+
+  const matches = [];
+  for (let i = 0; i <= lineOffsets.length - m; i++) {
+    let ok = true;
+    for (let j = 0; j < m; j++) {
+      if (lineOffsets[i + j].norm !== normSearch[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      matches.push({
+        start: lineOffsets[i].start,
+        end: lineOffsets[i + m - 1].end,
+      });
+      if (matches.length > 1) return { kind: "multiple" };
+    }
+  }
+
+  if (matches.length === 1) {
+    return { kind: "unique", start: matches[0].start, end: matches[0].end };
+  }
+  return { kind: "not_found" };
+}
+
 /**
  * Atomically apply a list of edits returned by Gemini:
  * Each edit: { path, mode: "replace" | "create", search?, replace?, content? }
@@ -102,16 +158,26 @@ export function applyEditsAtomically(repoRoot, edits = []) {
           backups.set(full, current);
         }
         const firstIdx = current.indexOf(search);
-        if (firstIdx === -1) {
-          errors.push(`Edit #${idx + 1} (${rel}): exact search block not found in file.`);
-          break;
+        let updated = null;
+        if (firstIdx !== -1) {
+          const secondIdx = current.indexOf(search, firstIdx + 1);
+          if (secondIdx !== -1) {
+            errors.push(`Edit #${idx + 1} (${rel}): search block matched multiple locations; include more surrounding context.`);
+            break;
+          }
+          updated = current.slice(0, firstIdx) + replacement + current.slice(firstIdx + search.length);
+        } else {
+          const flex = findUniqueFlexibleSpan(current, search);
+          if (flex.kind === "unique") {
+            updated = current.slice(0, flex.start) + replacement + current.slice(flex.end);
+          } else if (flex.kind === "multiple") {
+            errors.push(`Edit #${idx + 1} (${rel}): search block matched multiple locations (whitespace-normalized); include more surrounding context.`);
+            break;
+          } else {
+            errors.push(`Edit #${idx + 1} (${rel}): exact search block not found in file.`);
+            break;
+          }
         }
-        const secondIdx = current.indexOf(search, firstIdx + 1);
-        if (secondIdx !== -1) {
-          errors.push(`Edit #${idx + 1} (${rel}): search block matched multiple locations; include more surrounding context.`);
-          break;
-        }
-        const updated = current.slice(0, firstIdx) + replacement + current.slice(firstIdx + search.length);
         fs.writeFileSync(full, updated, "utf8");
         changedRelSet.add(rel);
       }

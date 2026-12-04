@@ -198,7 +198,11 @@ export async function generateWithBudget({
       `[Router] Calling ${modelId} (T${choice.tier}, thinking=${choice.thinkingLevel}, est=${estimatedTokens} tok) — ${choice.reason}`
     );
 
-    for (let retry = 0; retry < 2; retry++) {
+    let jsonRetries = 0;
+    let transientRetries = 0;
+    let rateLimitRetries = 0;
+
+    while (true) {
       try {
         const response = await withCallTimeout(
           ai.models.generateContent({
@@ -235,7 +239,7 @@ export async function generateWithBudget({
       } catch (err) {
         lastError = err;
         const msg = String(err?.message || err || "");
-        const status = err?.status || err?.code;
+        const status = Number(err?.status || err?.code || 0);
 
         if (err?.code === "CALL_TIMEOUT") {
           console.warn(`[Router] ${msg}; cascading/stopping current attempt.`);
@@ -246,18 +250,34 @@ export async function generateWithBudget({
           const retrySec = parseRetryAfterSec(err);
           const rl = recordRateLimit(budgetState, modelId, msg, retrySec, new Date());
           console.warn(`[Budget] 429 on ${modelId} (${rl.kind}, wait=${rl.cooldownSec}s): ${msg.slice(0, 160)}`);
-          if (rl.kind === "minute_cooldown" && retry === 0 && rl.cooldownSec <= 65) {
+          if (rl.kind === "minute_cooldown" && rateLimitRetries === 0 && rl.cooldownSec <= 65) {
+            rateLimitRetries++;
             await sleep(rl.cooldownSec * 1000);
             continue;
           }
           break; // Cascade to next model in fallback chain
         }
 
-        if (status === 503 || status === 500 || msg.includes("503") || msg.includes("UNAVAILABLE")) {
-          if (retry === 0) {
-            await sleep(4000);
+        if (
+          status === 503 ||
+          status === 500 ||
+          status === 502 ||
+          status === 504 ||
+          msg.includes("503") ||
+          msg.includes("UNAVAILABLE") ||
+          msg.toLowerCase().includes("high demand")
+        ) {
+          err.code = "TRANSIENT_API_UNAVAILABLE";
+          if (transientRetries < 2) {
+            const waitSec = transientRetries === 0 ? 5 : 12;
+            transientRetries++;
+            console.warn(
+              `[Router] Transient ${status || "503"} UNAVAILABLE on ${modelId} (high demand); retrying in ${waitSec}s (${transientRetries}/2)...`
+            );
+            await sleep(waitSec * 1000);
             continue;
           }
+          console.warn(`[Router] Persistent ${status || "503"} UNAVAILABLE on ${modelId}; cascading to next model in route.`);
           break;
         }
 
@@ -270,7 +290,8 @@ export async function generateWithBudget({
         // JSON parse/truncation failure on schema output: retry once, then cascade to the next stronger model!
         if (err instanceof SyntaxError || err?.code === "INVALID_MODEL_JSON") {
           err.code = "INVALID_MODEL_JSON";
-          if (retry === 0) {
+          if (jsonRetries === 0) {
+            jsonRetries++;
             console.warn(`[Router] Malformed/truncated JSON from ${modelId} (${msg.slice(0, 160)}), retrying once...`);
             continue;
           }
@@ -399,10 +420,19 @@ export async function generateWithPaidModel({
         throw quotaErr;
       }
 
-      if (status === 503 || status === 500 || msg.includes("503") || msg.includes("UNAVAILABLE")) {
+      if (
+        status === 503 ||
+        status === 500 ||
+        status === 502 ||
+        status === 504 ||
+        msg.includes("503") ||
+        msg.includes("UNAVAILABLE") ||
+        msg.toLowerCase().includes("high demand")
+      ) {
+        err.code = "TRANSIENT_API_UNAVAILABLE";
         if (retry < 2) {
           const waitSec = (retry + 1) * 8;
-          console.warn(`[Paid Escalation] Transient ${status || "error"} on ${modelId}; retrying in ${waitSec}s...`);
+          console.warn(`[Paid Escalation] Transient ${status || "503"} on ${modelId}; retrying in ${waitSec}s...`);
           await sleep(waitSec * 1000);
           continue;
         }

@@ -101,6 +101,9 @@ Because the Gemini agent is strictly sandboxed from ever editing `PluribusDB/` o
 
 `db-update-release.yml` automatically detects the push, validates TOCs, bumps to the next `beta` pre-release, and uploads ONLY `PluribusDB` (and `PluribusNavigation` if NavMesh changed) to their CurseForge projects! Whenever Gemini updates a Python script in `tools/`, it also tags the issue **`needs-local-db-rebuild`** so you know when to run a fresh local export.
 
-### 7. Monitor Your Remaining Free-Tier Token Budget
-- Open any run in the **Actions** tab -> **Summary** to view the live table of requests left (RPD), tokens used/remaining (TPD), percentage left, and hours until the 00:00 Pacific Time quota reset.
-- The persistent ledger lives on the orphan branch `pluribus-ai-state` (`budget.json`), keeping your `main` history clean.
+### 7. Monitor Your Remaining Free-Tier Token Budget, Code Index & Memory
+- Open any run in the **Actions** tab -> **Summary** to view the live table of requests left (RPD), tokens used/remaining (TPD), percentage left, hours until the 00:00 Pacific Time quota reset, and cumulative tokens saved by the zero-token code index & persistent memory.
+- All persistent agent state lives cleanly on the orphan branch `pluribus-ai-state`, keeping your `main` history untouched:
+  - `budget.json`: daily/minute free-tier & paid token ledger and audit cursor.
+  - `code-index.json`: incremental SHA-256 symbol index of all `Pluribus*` Lua modules and `tools/*.py` scripts (skips redundant `file_locate` API calls and slices large files down to relevant functions verbatim).
+  - `memory.json`: cross-run engineering lessons learned from solved issues and SHA-256 hashes of recently audited files so `gemini-continuous-audit.yml` skips unchanged code.

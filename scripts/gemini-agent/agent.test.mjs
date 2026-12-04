@@ -1024,6 +1024,217 @@ test("Model JSON parser handles fenced JSON, tags truncated/unterminated JSON as
   );
 });
 
+test("Zero-token SHA-256 code index & persistent memory skip file_locate, slice large files, remember fixes, and skip unchanged audit files", async () => {
+  const {
+    buildOrUpdateCodeIndex,
+    buildTargetedFilesContext,
+    createEmptyMemoryState,
+    filterUnauditedOrChangedFiles,
+    formatMemoryIndexMarkdown,
+    loadCodeIndex,
+    loadMemoryState,
+    markFilesAudited,
+    queryCodeIndex,
+    recordMemorySavings,
+    recordSolvedIssueMemory,
+    retrieveRelevantMemory,
+    saveCodeIndex,
+    saveMemoryState,
+  } = await import("./memory-index.mjs");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pluribus-mem-idx-"));
+  fs.mkdirSync(path.join(tmp, "PluribusCore"), { recursive: true });
+  fs.mkdirSync(path.join(tmp, "PluribusHealer", "Modules"), { recursive: true });
+
+  // Create a realistic large (>15KB) Lua module with multiple functions
+  const filler = Array.from({ length: 140 }, (_, i) => `\tlocal pad_${i} = ${i} -- padding line for size threshold`).join("\n");
+  const bigLua = [
+    "-- PluribusCore CompatibilityMatrix namespace isolation checker",
+    "PluribusCompat = PluribusCompat or {}",
+    "function PluribusCompat:Init()",
+    "\tlocal ready = true",
+    "\treturn ready",
+    "end",
+    "",
+    "function PluribusCompat:BigUnrelatedHelper()",
+    filler,
+    "\treturn true",
+    "end",
+    "",
+    "function PluribusCompat:CheckNamespaceIsolation()",
+    "\tlocal conflicts = {}",
+    "\treturn conflicts",
+    "end",
+    "",
+  ].join("\n");
+
+  const smallLua = [
+    "-- HiveHealBot unit range checks",
+    "function HiveHealBot:IsUnitInHealRange(unit)",
+    "\tif InCombatLockdown and InCombatLockdown() then return true end",
+    "\treturn false",
+    "end",
+    "",
+  ].join("\n");
+
+  fs.writeFileSync(path.join(tmp, "PluribusCore", "CompatibilityMatrix.lua"), bigLua, "utf8");
+  fs.writeFileSync(path.join(tmp, "PluribusHealer", "Modules", "HiveHealBot.lua"), smallLua, "utf8");
+
+  // 1. Initial index build parses all files; second build reuses 100% via SHA-256!
+  const b1 = buildOrUpdateCodeIndex(tmp);
+  assert.equal(b1.stats.totalFiles, 2);
+  assert.equal(b1.stats.reindexed, 2);
+  assert.equal(b1.stats.reused, 0);
+
+  const b2 = buildOrUpdateCodeIndex(tmp, b1.index);
+  assert.equal(b2.stats.reused, 2);
+  assert.equal(b2.stats.reindexed, 0);
+
+  // Round-trip save/load for code-index.json
+  const idxPath = path.join(tmp, ".ai-state", "code-index.json");
+  saveCodeIndex(idxPath, b2.index);
+  const reloadedIdx = loadCodeIndex(idxPath);
+  assert.equal(Object.keys(reloadedIdx.files).length, 2);
+
+  // 2. Zero-token queryCodeIndex matches Issue #5 deterministically & skips file_locate!
+  const q = queryCodeIndex(reloadedIdx, {
+    title: "[Auto-Audit] CompatibilityMatrix namespace isolation check triggers false positives",
+    body: "CheckNamespaceIsolation in PluribusCore/CompatibilityMatrix.lua flags suite globals.",
+    addons: ["PluribusCore"],
+  });
+  assert.equal(q.canSkipFileLocate, true);
+  assert.equal(q.confidence, "high");
+  assert.equal(q.topFiles[0].path, "PluribusCore/CompatibilityMatrix.lua");
+
+  // 3. Targeted context slicing shrinks large files while keeping the target function verbatim
+  const ctx = buildTargetedFilesContext(tmp, ["PluribusCore/CompatibilityMatrix.lua"], {
+    index: reloadedIdx,
+    queryText: "CheckNamespaceIsolation false positives",
+    fullFileThreshold: 4000,
+    maxTotalChars: 20_000,
+  });
+  assert.equal(ctx.slicedFilesCount, 1);
+  assert.ok(ctx.savedChars > 1000, "Expected significant char savings on large file");
+  assert.ok(ctx.estimatedTokensSaved > 250);
+  assert.match(ctx.text, /function PluribusCompat:CheckNamespaceIsolation\(\)/);
+
+  // 4. Persistent memory records solved issues, retrieves relevant lessons, and filters unchanged audited files
+  const now = new Date("2026-12-04T12:00:00Z");
+  const mem = createEmptyMemoryState(now);
+  recordSolvedIssueMemory(
+    mem,
+    {
+      issueNumber: 5,
+      title: "CompatibilityMatrix namespace isolation false positives",
+      summary: "Whitelist all 11 Pluribus suite globals and frame prefixes in CheckNamespaceIsolation.",
+      changedFiles: ["PluribusCore/CompatibilityMatrix.lua", "PluribusCore/PluribusCore.toc"],
+      addons: ["PluribusCore"],
+      symbols: ["CheckNamespaceIsolation"],
+    },
+    now
+  );
+  recordMemorySavings(mem, { skippedFileLocate: true, tokensSaved: 3500 });
+
+  const memPath = path.join(tmp, ".ai-state", "memory.json");
+  saveMemoryState(memPath, mem, now);
+  const reloadedMem = loadMemoryState(memPath, now);
+  const retrieved = retrieveRelevantMemory(reloadedMem, {
+    addons: ["PluribusCore"],
+    files: ["PluribusCore/CompatibilityMatrix.lua"],
+    queryText: "CheckNamespaceIsolation",
+  });
+  assert.ok(retrieved.lessons.some((l) => l.issueNumber === 5));
+  assert.match(retrieved.markdown, /\[Issue #5\]/);
+
+  const fileList = Object.entries(reloadedIdx.files).map(([p, meta]) => ({ path: p, bytes: meta.bytes, hash: meta.hash }));
+  markFilesAudited(reloadedMem, [{ path: "PluribusCore/CompatibilityMatrix.lua", hash: reloadedIdx.files["PluribusCore/CompatibilityMatrix.lua"].hash }], now);
+  const filt1 = filterUnauditedOrChangedFiles(fileList, { index: reloadedIdx, memory: reloadedMem, now });
+  assert.equal(filt1.skipped.length, 1);
+  assert.equal(filt1.skipped[0].path, "PluribusCore/CompatibilityMatrix.lua");
+  assert.equal(filt1.due.length, 1);
+  assert.equal(filt1.due[0].path, "PluribusHealer/Modules/HiveHealBot.lua");
+
+  // Modifying the file changes its SHA-256 hash -> immediately becomes due for audit again!
+  fs.appendFileSync(path.join(tmp, "PluribusCore", "CompatibilityMatrix.lua"), "\n-- changed\n", "utf8");
+  const b3 = buildOrUpdateCodeIndex(tmp, reloadedIdx, now);
+  assert.equal(b3.stats.reindexed, 1);
+  assert.equal(b3.stats.reused, 1);
+  const filt2 = filterUnauditedOrChangedFiles(
+    Object.entries(b3.index.files).map(([p, meta]) => ({ path: p, bytes: meta.bytes })),
+    { index: b3.index, memory: reloadedMem, now }
+  );
+  assert.equal(filt2.due.length, 2);
+  assert.match(formatMemoryIndexMarkdown(b3.index, reloadedMem, { tokensSaved: 3500, skippedFileLocate: true }), /Zero-Token Optimization/);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("Patcher handles unambiguous tab-vs-space indentation mismatch while rejecting ambiguous multi-matches", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pluribus-patch-indent-"));
+  fs.mkdirSync(path.join(tmp, "PluribusCore"), { recursive: true });
+  const targetRel = "PluribusCore/CompatibilityMatrix.lua";
+  const targetAbs = path.join(tmp, targetRel);
+
+  // File uses tabs, model emits 4-space indentation
+  fs.writeFileSync(
+    targetAbs,
+    [
+      "local function check()",
+      "\tif not seen then",
+      "\t\treturn true",
+      "\tend",
+      "end",
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+
+  const okRes = applyEditsAtomically(tmp, [
+    {
+      path: targetRel,
+      mode: "replace",
+      search: "    if not seen then\n        return true\n    end",
+      replace: "\tif not seen and ok then\n\t\treturn true\n\tend",
+    },
+  ]);
+  assert.equal(okRes.ok, true);
+  assert.match(fs.readFileSync(targetAbs, "utf8"), /if not seen and ok then/);
+
+  // Duplicate tabbed blocks with space-indented search must be rejected as ambiguous by flexible matcher
+  fs.writeFileSync(
+    targetAbs,
+    "local function a()\n\treturn 1\nend\nlocal function b()\n\treturn 1\nend\n",
+    "utf8"
+  );
+  const ambRes = applyEditsAtomically(tmp, [
+    {
+      path: targetRel,
+      mode: "replace",
+      search: "    return 1",
+      replace: "\treturn 2",
+    },
+  ]);
+  assert.equal(ambRes.ok, false);
+  assert.match(ambRes.errors[0], /matched multiple locations \(whitespace-normalized\)/);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("Transient 503 UNAVAILABLE / high-demand classifier catches live Gemini demand spikes cleanly", async () => {
+  const { isTransientUnavailableError } = await import("./checkpoint.mjs");
+
+  const exactLogErr = new Error(
+    '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}'
+  );
+  exactLogErr.status = 503;
+
+  assert.equal(isTransientUnavailableError(exactLogErr), true);
+  assert.equal(isTransientUnavailableError({ code: "TRANSIENT_API_UNAVAILABLE", message: "boom" }), true);
+  assert.equal(isTransientUnavailableError(new Error("Model overloaded temporarily")), true);
+  assert.equal(isTransientUnavailableError(new Error("SyntaxError: unexpected token")), false);
+  assert.equal(isTransientUnavailableError({ status: 400, message: "INVALID_ARGUMENT" }), false);
+});
+
 
 
 

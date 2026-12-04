@@ -164,6 +164,26 @@ export function classifyPaidApiError(err) {
 }
 
 /**
+ * Detects transient Gemini API outage / high-demand spikes (HTTP 500/502/503/504,
+ * UNAVAILABLE, "high demand") so workflows pause cleanly without failing CI.
+ */
+export function isTransientUnavailableError(err) {
+  if (!err) return false;
+  if (err?.code === "TRANSIENT_API_UNAVAILABLE") return true;
+  const status = Number(err?.status || err?.code || 0);
+  if (status === 500 || status === 502 || status === 503 || status === 504) return true;
+  const msg = String(err?.message || err || "").toLowerCase();
+  return (
+    msg.includes('"code":503') ||
+    msg.includes(" 503") ||
+    msg.includes("503 ") ||
+    msg.includes("unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("overloaded")
+  );
+}
+
+/**
  * Protects paid API spend during infinite autonomous development:
  * - User-created issues, CI failures, and high/critical auto-audit bugs may escalate to paid Neon after 3 free failures.
  * - Low/medium priority `source:auto-audit` optimizations stay free-tier only unless `allowPaidOnAutoAudit` is explicitly enabled.

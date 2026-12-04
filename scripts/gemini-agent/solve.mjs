@@ -34,6 +34,7 @@ import {
   findStaleInProgressIssues,
   formatSolverCheckpointComment,
   getTimeBudgetStatus,
+  isTransientUnavailableError,
   parseSolverCheckpoint,
 } from "./checkpoint.mjs";
 import {
@@ -52,6 +53,19 @@ import {
 } from "./wip-branch.mjs";
 import { ADDON_DIRS, validateWorkspaceFiles } from "./lua-validator.mjs";
 import { applyEditsAtomically, isAllowedEditPath } from "./patcher.mjs";
+import {
+  buildOrUpdateCodeIndex,
+  buildTargetedFilesContext,
+  formatMemoryIndexMarkdown,
+  loadCodeIndex,
+  loadMemoryState,
+  queryCodeIndex,
+  recordMemorySavings,
+  recordSolvedIssueMemory,
+  retrieveRelevantMemory,
+  saveCodeIndex,
+  saveMemoryState,
+} from "./memory-index.mjs";
 import {
   bumpAllAddonVersions,
   chooseBumpTypeFromLabels,
@@ -408,6 +422,9 @@ async function solveIssue({
   paidDecisionsAi = null,
   gh,
   budgetState,
+  codeIndex = null,
+  memoryState = null,
+  runSavings = { tokensSaved: 0, skippedFileLocate: false },
   issue,
   manifest,
   promoteChannel = "",
@@ -488,16 +505,24 @@ async function solveIssue({
           ? "Paused mid-fix because daily free-tier Gemini quota was reached. Resume from the partial edits and feedback saved in this branch after quota resets."
           : pauseReason === "paid_quota_exhausted"
           ? "Paused cleanly because paid Gemini escalation quota was reached. Partial edits and free-tier attempt history are preserved on this branch until paid quota resets."
+          : pauseReason === "api_unavailable"
+          ? "Paused cleanly because the Gemini API experienced a temporary 503 high-demand spike. Partial edits and attempt state are preserved on this branch for automatic retry."
           : "Paused cleanly before the workflow time limit. Continue immediately in a fresh runner from the partial edits and feedback saved in this branch.",
     });
 
     const cpComment =
-      pauseReason === "quota_exhausted" || pauseReason === "paid_quota_exhausted"
+      pauseReason === "quota_exhausted" || pauseReason === "paid_quota_exhausted" || pauseReason === "api_unavailable"
         ? [
             AGENT_MARKER,
-            `⏸️ **${pauseReason === "paid_quota_exhausted" ? "Paid escalation quota reached" : "Free-tier quota reached"} mid-fix — WIP saved on branch \`${wipBranch}\`:**`,
+            `⏸️ **${
+              pauseReason === "paid_quota_exhausted"
+                ? "Paid escalation quota reached"
+                : pauseReason === "api_unavailable"
+                ? "Gemini API temporarily overloaded (503 high demand)"
+                : "Free-tier quota reached"
+            } mid-fix — WIP saved on branch \`${wipBranch}\`:**`,
             `- Saved located files, attempt progress (${completedFreeAttempts}/${freeMaxAttempts} free, ${completedPaidAttempts}/${paidMaxAttempts} paid), validation feedback, and ${mergedPartial.length} partial edited file(s) inside \`${WIP_HANDOFF_REL}\` on branch \`${wipBranch}\`.`,
-            `- The solver will automatically resume right where it left off once quota resets, and \`${WIP_HANDOFF_REL}\` will be removed automatically before merging into \`main\`.`,
+            `- The solver will automatically resume right where it left off on the next run, and \`${WIP_HANDOFF_REL}\` will be removed automatically before merging into \`main\`.`,
           ].join("\n")
         : formatSolverCheckpointComment(
             {
@@ -533,51 +558,112 @@ async function solveIssue({
       wipReason: pauseReason,
       handoff: triggerImmediateContinuation,
       issueNumber: issue.number,
-      reason: pauseReason === "quota_exhausted" ? "quota_exhausted_wip_saved" : `time_budget_handoff_${nextHandoff}`,
+      reason:
+        pauseReason === "quota_exhausted"
+          ? "quota_exhausted_wip_saved"
+          : pauseReason === "paid_quota_exhausted"
+          ? "paid_quota_exhausted_wip_saved"
+          : pauseReason === "api_unavailable"
+          ? "api_unavailable_wip_saved"
+          : `time_budget_handoff_${nextHandoff}`,
     };
   };
 
-  // Step 1: Locate ONLY the relevant files using ultra-cheap Tier 1 Flash-Lite (skip if checkpoint already located them)
+  // Deterministic zero-token symbol & stack-trace search over the incremental SHA-256 code index
+  const indexQuery = codeIndex
+    ? queryCodeIndex(codeIndex, {
+        title: issue.title,
+        body: issue.body,
+        threadText,
+        addons,
+        maxFiles: 6,
+      })
+    : { topFiles: [], confidence: "low", canSkipFileLocate: false, compactIndexSummary: "" };
+
+  // Step 1: Locate ONLY the relevant files — skip `file_locate` API call completely when the zero-token symbol index has high confidence!
   if (targetFiles.length === 0) {
-    const manifestLines = manifest
-      .filter((f) => addons.length === 0 || addons.some((a) => f.path.startsWith(`${a}/`)) || f.path.startsWith("PluribusCore/"))
-      .map((f) => `${f.path} (${Math.ceil(f.bytes / 1024)}KB)`)
-      .join("\n");
-
-    try {
-      const locateRes = await generateWithBudget({
-        ai,
-        budgetState,
-        task: "file_locate",
-        priority,
-        complexity: 1,
-        systemInstruction:
-          "You are locating files in the Pluribus WoW Addon Suite (Warcraft Forever 1.60.1, Lua 5.1). Return ONLY the 1-8 most relevant file paths needed to solve the issue so we conserve tokens.",
-        contents: [
-          `Issue #${issue.number}: ${issue.title}`,
-          `Body:\n${(issue.body || "").slice(0, 4000)}`,
-          threadText ? `Comments:\n${threadText}` : "",
-          `Candidate Files:\n${manifestLines}`,
-        ].join("\n\n"),
-        responseSchema: LOCATE_SCHEMA,
-        timeoutMs: 3 * 60_000,
-      });
-
-      lastModelUsed = locateRes.model;
-      lastPlanSummary = locateRes.parsed?.plan || lastPlanSummary;
-      targetFiles = (locateRes.parsed?.files || [])
+    if (indexQuery.canSkipFileLocate) {
+      targetFiles = indexQuery.topFiles
+        .map((f) => f.path)
         .filter((p) => isAllowedEditPath(p) && fs.existsSync(path.join(REPO_ROOT, p)))
-        .slice(0, 8);
-    } catch (err) {
-      if (err?.code === "BUDGET_EXHAUSTED") {
-        await gh.removeLabel(issue.number, "status:ai-in-progress");
-        clearActiveIssueMarker();
-        throw err;
+        .slice(0, 6);
+      if (targetFiles.length > 0) {
+        runSavings.skippedFileLocate = true;
+        runSavings.tokensSaved += 3000;
+        recordMemorySavings(memoryState, { skippedFileLocate: true, tokensSaved: 3000 });
+        console.log(
+          `[Index] Located ${targetFiles.length} target file(s) via zero-token symbol index (skipped file_locate API call, ~3000 tok saved): ${targetFiles.join(", ")}`
+        );
       }
-      if (err?.code === "INVALID_MODEL_JSON" || err instanceof SyntaxError) {
-        console.warn(`[Solver] file_locate returned malformed JSON (${err.message}); falling back to default target file.`);
-      } else {
-        throw err;
+    }
+
+    if (targetFiles.length === 0) {
+      const candidateDirectory =
+        indexQuery.compactIndexSummary ||
+        manifest
+          .filter((f) => addons.length === 0 || addons.some((a) => f.path.startsWith(`${a}/`)) || f.path.startsWith("PluribusCore/"))
+          .map((f) => `${f.path} (${Math.ceil(f.bytes / 1024)}KB)`)
+          .join("\n");
+
+      try {
+        const locateRes = await generateWithBudget({
+          ai,
+          budgetState,
+          task: "file_locate",
+          priority,
+          complexity: 1,
+          systemInstruction:
+            "You are locating files in the Pluribus WoW Addon Suite (Warcraft Forever 1.60.1, Lua 5.1). Return ONLY the 1-8 most relevant file paths needed to solve the issue so we conserve tokens.",
+          contents: [
+            `Issue #${issue.number}: ${issue.title}`,
+            `Body:\n${(issue.body || "").slice(0, 4000)}`,
+            threadText ? `Comments:\n${threadText}` : "",
+            `Indexed Candidate Files & Symbols:\n${candidateDirectory}`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          responseSchema: LOCATE_SCHEMA,
+          timeoutMs: 3 * 60_000,
+        });
+
+        lastModelUsed = locateRes.model;
+        lastPlanSummary = locateRes.parsed?.plan || lastPlanSummary;
+        targetFiles = (locateRes.parsed?.files || [])
+          .filter((p) => isAllowedEditPath(p) && fs.existsSync(path.join(REPO_ROOT, p)))
+          .slice(0, 8);
+      } catch (err) {
+        if (err?.code === "BUDGET_EXHAUSTED") {
+          await gh.removeLabel(issue.number, "status:ai-in-progress");
+          clearActiveIssueMarker();
+          throw err;
+        }
+        if (isTransientUnavailableError(err)) {
+          const indexedFallback = indexQuery.topFiles
+            .map((f) => f.path)
+            .filter((p) => isAllowedEditPath(p) && fs.existsSync(path.join(REPO_ROOT, p)))
+            .slice(0, 6);
+          if (indexedFallback.length > 0) {
+            console.warn(
+              `[Solver] file_locate hit transient 503 (${err.message}); falling back to ${indexedFallback.length} zero-token indexed file(s).`
+            );
+            targetFiles = indexedFallback;
+          } else {
+            console.warn(`[Solver] file_locate hit transient 503 (${err.message}); saving WIP checkpoint cleanly.`);
+            return saveWipPause({
+              pauseReason: "api_unavailable",
+              nextPhase: "free",
+              triggerImmediateContinuation: false,
+            });
+          }
+        } else if (err?.code === "INVALID_MODEL_JSON" || err instanceof SyntaxError) {
+          console.warn(`[Solver] file_locate returned malformed JSON (${err.message}); falling back to indexed/default target file.`);
+          targetFiles = indexQuery.topFiles
+            .map((f) => f.path)
+            .filter((p) => isAllowedEditPath(p) && fs.existsSync(path.join(REPO_ROOT, p)))
+            .slice(0, 6);
+        } else {
+          throw err;
+        }
       }
     }
 
@@ -666,7 +752,32 @@ async function solveIssue({
     }
 
     const isPaidPhase = nextStep.phase === "paid_neon";
-    const filesContext = readFilesContext(targetFiles, isPaidPhase ? 220_000 : 110_000);
+    const queryForContext = `${issue.title}\n${(issue.body || "").slice(0, 3000)}\n${validationFeedback.slice(0, 1500)}`;
+    const targetedCtx = codeIndex
+      ? buildTargetedFilesContext(REPO_ROOT, targetFiles, {
+          index: codeIndex,
+          queryText: queryForContext,
+          maxTotalChars: isPaidPhase ? 180_000 : nextStep.attemptNumber === 1 ? 65_000 : 100_000,
+          fullFileThreshold: isPaidPhase ? 28_000 : 14_000,
+        })
+      : { text: readFilesContext(targetFiles, isPaidPhase ? 220_000 : 110_000), estimatedTokensSaved: 0, slicedFilesCount: 0 };
+    const filesContext = targetedCtx.text;
+    if (targetedCtx.estimatedTokensSaved > 0) {
+      runSavings.tokensSaved += targetedCtx.estimatedTokensSaved;
+      recordMemorySavings(memoryState, { tokensSaved: targetedCtx.estimatedTokensSaved });
+      console.log(
+        `[Index] Sliced ${targetedCtx.slicedFilesCount} large file(s) to relevant symbols (~${targetedCtx.estimatedTokensSaved} input tokens saved this attempt).`
+      );
+    }
+    const memoryCtx = memoryState
+      ? retrieveRelevantMemory(memoryState, {
+          addons,
+          files: targetFiles,
+          queryText: `${issue.title}\n${(issue.body || "").slice(0, 2000)}`,
+          maxLessons: 6,
+          maxChars: 2000,
+        })
+      : { lessons: [], markdown: "" };
     const wipDiff = getWipBranchDiffSummary(REPO_ROOT, "origin/main", 10_000);
     const callTimeoutMs = Math.max(
       3 * 60_000,
@@ -696,6 +807,7 @@ async function solveIssue({
       `Issue #${issue.number} [${priority.toUpperCase()}, complexity ${complexity}/5]: ${issue.title}`,
       `Description:\n${(issue.body || "").slice(0, 4500)}`,
       threadText ? `Comments:\n${threadText}` : "",
+      memoryCtx.markdown || "",
       escalationContext,
       resumeContext,
       validationFeedback ? `PREVIOUS ATTEMPT FAILED — FIX THESE EXACT ERRORS:\n${validationFeedback}` : "",
@@ -773,7 +885,14 @@ async function solveIssue({
               const mergedTargets = [...new Set([...targetFiles, ...extraTargets])].slice(0, 8);
               if (mergedTargets.length !== targetFiles.length) {
                 targetFiles = mergedTargets;
-                activeFilesContext = readFilesContext(targetFiles, 220_000);
+                activeFilesContext = codeIndex
+                  ? buildTargetedFilesContext(REPO_ROOT, targetFiles, {
+                      index: codeIndex,
+                      queryText: queryForContext,
+                      maxTotalChars: 180_000,
+                      fullFileThreshold: 28_000,
+                    }).text
+                  : readFilesContext(targetFiles, 220_000);
               }
             }
 
@@ -812,6 +931,7 @@ async function solveIssue({
               `Issue #${issue.number} [${priority.toUpperCase()}, complexity ${complexity}/5]: ${issue.title}`,
               `Description:\n${(issue.body || "").slice(0, 4500)}`,
               threadText ? `Comments:\n${threadText}` : "",
+              memoryCtx.markdown || "",
               escalationContext,
               resumeContext,
               validationFeedback ? `PREVIOUS ATTEMPT FAILED — FIX THESE EXACT ERRORS:\n${validationFeedback}` : "",
@@ -908,6 +1028,16 @@ async function solveIssue({
         if (isPaidPhase) completedPaidAttempts++;
         else completedFreeAttempts++;
         continue;
+      }
+      if (isTransientUnavailableError(err)) {
+        console.warn(
+          `[Solver] Gemini API temporarily unavailable (503/high demand) on #${issue.number} (${err.message.slice(0, 200)}); saving WIP checkpoint on \`${wipBranch}\` and exiting cleanly.`
+        );
+        return saveWipPause({
+          pauseReason: "api_unavailable",
+          nextPhase: nextStep.phase,
+          triggerImmediateContinuation: false,
+        });
       }
       if (isPaidPhase) {
         validationFeedback = `Paid ${paidModelId}${usedPaidPlanMode ? ` Plan Mode + ${decisionModelId}` : ""} call failed: ${err.message}`;
@@ -1045,6 +1175,16 @@ async function solveIssue({
             triggerImmediateContinuation: false,
           });
         }
+        if (isTransientUnavailableError(err)) {
+          console.warn(
+            `[Solver] Gemini API temporarily unavailable (503/high demand) during review on #${issue.number}; saving verified draft on WIP branch \`${wipBranch}\` cleanly.`
+          );
+          return saveWipPause({
+            pauseReason: "api_unavailable",
+            nextPhase: nextStep.phase,
+            triggerImmediateContinuation: false,
+          });
+        }
         console.warn(`[Review] Non-fatal review error (${err.message}); escalating to retry attempt.`);
         validationFeedback = `Fast draft passed local checks, but reviewer call failed (${err.message}). Re-verify and refine the fix.`;
         completedFreeAttempts++;
@@ -1128,6 +1268,22 @@ async function solveIssue({
 
     budgetState.solvedIssuesToday = (budgetState.solvedIssuesToday || 0) + 1;
     clearActiveIssueMarker();
+
+    if (memoryState) {
+      recordSolvedIssueMemory(
+        memoryState,
+        {
+          issueNumber: issue.number,
+          title: issue.title,
+          summary: plan.summary || `Resolved issue #${issue.number}`,
+          rootCause: lastPlanSummary,
+          changedFiles: finalChangedFiles,
+          addons,
+          symbols: indexQuery.topFiles.flatMap((f) => (f.matchedSymbols || []).map((s) => s.name)),
+        },
+        new Date()
+      );
+    }
 
     return {
       solved: true,
@@ -1285,6 +1441,8 @@ async function main() {
   }
 
   const budgetFile = process.env.BUDGET_STATE_FILE || path.resolve(".ai-state/budget.json");
+  const codeIndexFile = process.env.CODE_INDEX_FILE || path.resolve(".ai-state/code-index.json");
+  const memoryStateFile = process.env.MEMORY_STATE_FILE || path.resolve(".ai-state/memory.json");
   const requestedIssue = Number(process.env.ISSUE_NUMBER || 0);
   const promoteChannelRaw = String(process.env.PROMOTE_CHANNEL || "").trim().toLowerCase();
   const promoteChannel = VALID_CHANNELS.includes(promoteChannelRaw) ? promoteChannelRaw : "";
@@ -1292,6 +1450,9 @@ async function main() {
 
   const catalog = getModelCatalog(process.env);
   const budgetState = loadBudgetState(budgetFile, new Date(), catalog);
+  let codeIndex = loadCodeIndex(codeIndexFile);
+  const memoryState = loadMemoryState(memoryStateFile, new Date());
+  const runSavings = { tokensSaved: 0, skippedFileLocate: false };
 
   setOutput("solved", "false");
   setOutput("handoff", "false");
@@ -1323,6 +1484,13 @@ async function main() {
           `[Solver] Paid escalation token detected (${process.env.GEMINI_PAID_MODEL || "gemini-4-neon"} ${paidPlanEnabled ? `Plan Mode @ ${paidLvl} + ${decModel}` : `@ ${paidLvl}`} after failed free-tier attempts).`
         );
       }
+
+      // Refresh incremental zero-token SHA-256 code index once per run
+      const indexUpdate = buildOrUpdateCodeIndex(REPO_ROOT, codeIndex, new Date());
+      codeIndex = indexUpdate.index;
+      console.log(
+        `[Index] ${indexUpdate.stats.totalFiles} files indexed (${indexUpdate.stats.reused} reused via SHA-256, ${indexUpdate.stats.reindexed} updated, ${indexUpdate.stats.removed} removed).`
+      );
 
       // Always reclaim any stale `status:ai-in-progress` locks from prior crashed/timed-out runs
       await recoverStaleLocks(gh, {
@@ -1358,6 +1526,9 @@ async function main() {
           paidDecisionsAi,
           gh,
           budgetState,
+          codeIndex,
+          memoryState,
+          runSavings,
           issue: targetIssue,
           manifest,
           promoteChannel,
@@ -1381,7 +1552,7 @@ async function main() {
           setOutput("handoff_issue_number", outcome.issueNumber);
         }
         appendSummary(
-          `### Autonomous Solver: Saved WIP Progress on Branch \`${outcome.wipBranch}\`\n- Issue **#${outcome.issueNumber}** paused cleanly (\`${outcome.wipReason}\`) with partial edits and \`${WIP_HANDOFF_REL}\` saved on \`${outcome.wipBranch}\`.\n- ${outcome.handoff ? "Automatically handing off to a fresh runner now." : "Will automatically resume right where it left off after quota resets."}\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`
+          `### Autonomous Solver: Saved WIP Progress on Branch \`${outcome.wipBranch}\`\n- Issue **#${outcome.issueNumber}** paused cleanly (\`${outcome.wipReason}\`) with partial edits and \`${WIP_HANDOFF_REL}\` saved on \`${outcome.wipBranch}\`.\n- ${outcome.handoff ? "Automatically handing off to a fresh runner now." : "Will automatically resume right where it left off on the next run."}\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState, runSavings)}`
         );
         return;
       }
@@ -1443,11 +1614,11 @@ async function main() {
       setOutput("changelog_entry", outcome.changelogEntry);
 
       appendSummary(
-        `### Autonomous Solver: Tagged \`${outcome.version.tag}\` (\`${outcome.version.channel}\`)\n- ${outcome.summary}\n- In-game version broadcast: **${outcome.version.isRelease ? "ENABLED (release)" : "DISABLED (pre-release)"}**\n- Deployment: **${outcome.version.isRelease ? "Requires your approval in GitHub Actions (`curseforge-release` environment)" : "Automatic CurseForge + GitHub Pre-release"}**\n- Model: \`${outcome.modelUsed}\`\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`
+        `### Autonomous Solver: Tagged \`${outcome.version.tag}\` (\`${outcome.version.channel}\`)\n- ${outcome.summary}\n- In-game version broadcast: **${outcome.version.isRelease ? "ENABLED (release)" : "DISABLED (pre-release)"}**\n- Deployment: **${outcome.version.isRelease ? "Requires your approval in GitHub Actions (`curseforge-release` environment)" : "Automatic CurseForge + GitHub Pre-release"}**\n- Model: \`${outcome.modelUsed}\`\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState, runSavings)}`
       );
     } else {
       appendSummary(
-        `### Autonomous Solver: Idle / No Release\n- Reason: ${outcome?.reason || "No ready issues in queue"}\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`
+        `### Autonomous Solver: Idle / No Release\n- Reason: ${outcome?.reason || "No ready issues in queue"}\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState, runSavings)}`
       );
     }
   } catch (err) {
@@ -1455,10 +1626,17 @@ async function main() {
       await activeGh.removeLabel(activeIssueNumber, "status:ai-in-progress").catch(() => {});
       clearActiveIssueMarker();
     }
-    if (err.code === "BUDGET_EXHAUSTED") {
+    if (err?.code === "BUDGET_EXHAUSTED") {
       console.log("[Solver] All free-tier models exhausted for current PT day; will resume cleanly after PT midnight.");
       appendSummary(
-        `### Autonomous Solver: Paused (Daily Free Quota Exhausted)\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}`
+        `### Autonomous Solver: Paused (Daily Free Quota Exhausted)\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState, runSavings)}`
+      );
+      return;
+    }
+    if (isTransientUnavailableError(err)) {
+      console.warn(`[Solver] Gemini API temporarily unavailable (503/high demand): ${err.message}; exiting cleanly for automatic retry.`);
+      appendSummary(
+        `### Autonomous Solver: Paused (Gemini API Temporarily Unavailable / 503 High Demand)\n- Released lock cleanly; the next scheduled run will resume automatically.\n\n${formatBudgetMarkdown(budgetState, new Date(), catalog)}\n\n${formatMemoryIndexMarkdown(codeIndex, memoryState, runSavings)}`
       );
       return;
     }
@@ -1466,6 +1644,8 @@ async function main() {
   } finally {
     budgetState.runsToday = (budgetState.runsToday || 0) + 1;
     saveBudgetState(budgetFile, budgetState, new Date());
+    saveCodeIndex(codeIndexFile, codeIndex, new Date());
+    saveMemoryState(memoryStateFile, memoryState, new Date());
   }
 }
 
