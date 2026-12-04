@@ -1,7 +1,7 @@
 {
   "version": 1,
   "pacificDay": "2026-12-04",
-  "updatedAt": "2026-12-04T20:10:34.605Z",
+  "updatedAt": "2026-12-04T20:16:49.340Z",
   "models": {
     "gemini-3.1-flash-lite": {
       "requestsToday": 14,
@@ -30,18 +30,18 @@
   },
   "paidModels": {
     "gemini-4-neon": {
-      "requestsToday": 6,
-      "promptTokensToday": 117240,
-      "outputTokensToday": 11779,
-      "thoughtTokensToday": 41100,
-      "totalTokensToday": 170119
+      "requestsToday": 8,
+      "promptTokensToday": 166165,
+      "outputTokensToday": 13860,
+      "thoughtTokensToday": 51427,
+      "totalTokensToday": 231452
     },
     "gemini-decision-1": {
-      "requestsToday": 3,
-      "promptTokensToday": 11014,
+      "requestsToday": 4,
+      "promptTokensToday": 14351,
       "outputTokensToday": 0,
       "thoughtTokensToday": 0,
-      "totalTokensToday": 11014
+      "totalTokensToday": 14351
     }
   },
   "history": [
@@ -63,7 +63,7 @@
       }
     }
   ],
-  "runsToday": 10,
+  "runsToday": 11,
   "solvedIssuesToday": 2,
   "proactiveRunsToday": 0,
   "auditCursor": 6
