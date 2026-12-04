@@ -330,19 +330,23 @@ export function applyEditsAtomically(repoRoot, edits = []) {
       const rawReplace = String(edit?.replace ?? edit?.newText ?? edit?.replacement ?? "");
       const rawContent = typeof edit?.content === "string" ? edit.content : "";
 
-      // Skip pure no-op placeholder edits regardless of mode
+      const wantsLineMode = rawMode === "replace_lines" || rawMode === "lines";
+      const hasValidLineRange =
+        startLine !== null && endLine !== null && (endLine >= startLine || endLine === startLine - 1);
+
+      // Skip pure no-op placeholder edits ONLY when no valid line deletion range is supplied
+      // (replace_lines with startLine <= endLine and replace="" is a valid line deletion).
+      const isValidLineDeletion =
+        hasValidLineRange && endLine >= startLine && (wantsLineMode || rawMode === "replace");
       if (
-        (rawMode === "replace" || rawMode === "replace_lines" || rawMode === "lines") &&
+        (rawMode === "replace" || wantsLineMode) &&
+        !isValidLineDeletion &&
         !rawSearch.trim() &&
         !rawReplace.trim() &&
         !rawContent.trim()
       ) {
         continue;
       }
-
-      const wantsLineMode = rawMode === "replace_lines" || rawMode === "lines";
-      const hasValidLineRange =
-        startLine !== null && endLine !== null && (endLine >= startLine || endLine === startLine - 1);
 
       // If model said replace_lines with omitted/0 line numbers but DID supply non-empty `search`, fall back cleanly to search/replace!
       const isLineMode =
@@ -567,7 +571,9 @@ export function applyEditsAtomically(repoRoot, edits = []) {
     }
 
     if (errors.length === 0 && changedRelSet.size === 0) {
-      errors.push("No effective edits provided by model (all edit entries were empty).");
+      errors.push(
+        "No effective edits provided by model (all edit entries were empty). Populate startLine/endLine + replace (mode='replace_lines') or search + replace (mode='replace'), or set cannotSolveReason with edits: [] if unsolvable."
+      );
     }
   } catch (err) {
     errors.push(`Unexpected patcher error: ${err.message}`);

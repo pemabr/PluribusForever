@@ -798,13 +798,13 @@ async function solveIssue({
       ? buildTargetedFilesContext(REPO_ROOT, targetFiles, {
           index: codeIndex,
           queryText: queryForContext,
-          maxTotalChars: isPaidPhase ? 280_000 : nextStep.attemptNumber === 1 ? 125_000 : 200_000,
-          fullFileThreshold: isPaidPhase || nextStep.attemptNumber > 1 ? 100_000 : 45_000,
+          maxTotalChars: isPaidPhase ? 280_000 : nextStep.attemptNumber === 1 ? 75_000 : 105_000,
+          fullFileThreshold: isPaidPhase ? 95_000 : 32_000,
           forceFullFiles: isPaidPhase
             ? [...new Set([...feedbackForcedFiles, ...targetFiles.slice(0, 6)])]
-            : feedbackForcedFiles,
+            : feedbackForcedFiles.slice(0, 2),
         })
-      : { text: readFilesContext(targetFiles, isPaidPhase ? 280_000 : 180_000), estimatedTokensSaved: 0, slicedFilesCount: 0 };
+      : { text: readFilesContext(targetFiles, isPaidPhase ? 280_000 : 95_000), estimatedTokensSaved: 0, slicedFilesCount: 0 };
     const filesContext = targetedCtx.text;
     if (targetedCtx.estimatedTokensSaved > 0) {
       runSavings.tokensSaved += targetedCtx.estimatedTokensSaved;

@@ -143,6 +143,8 @@ export async function generateWithBudget({
   }
 
   let lastError = null;
+  const skippedBudgetReasons = [];
+  let hadRateLimitError = false;
 
   for (let routeIdx = 0; routeIdx < route.length; routeIdx++) {
     const choice = route[routeIdx];
@@ -177,6 +179,7 @@ export async function generateWithBudget({
     }
     if (!check.ok) {
       console.log(`[Router] Skipping ${modelId}: ${check.reason}`);
+      skippedBudgetReasons.push(`${modelId}:${check.reason}`);
       continue;
     }
 
@@ -250,6 +253,7 @@ export async function generateWithBudget({
         }
 
         if (status === 429 || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) {
+          hadRateLimitError = true;
           const retrySec = parseRetryAfterSec(err);
           const rl = recordRateLimit(budgetState, modelId, msg, retrySec, new Date());
           console.warn(`[Budget] 429 on ${modelId} (${rl.kind}, wait=${rl.cooldownSec}s): ${msg.slice(0, 160)}`);
@@ -324,7 +328,29 @@ export async function generateWithBudget({
     }
   }
 
-  throw lastError || new Error("No available Gemini free-tier model succeeded.");
+  if (!lastError) {
+    const err = new Error(
+      skippedBudgetReasons.length > 0
+        ? `ALL_FREE_TIER_MODELS_BUDGET_SKIPPED (${skippedBudgetReasons.join(", ")})`
+        : "No available Gemini free-tier model succeeded."
+    );
+    if (skippedBudgetReasons.length > 0) {
+      err.code = "BUDGET_EXHAUSTED";
+    }
+    throw err;
+  }
+
+  const lastMsg = String(lastError?.message || "");
+  if (
+    hadRateLimitError &&
+    (Number(lastError?.status || lastError?.code || 0) === 429 ||
+      lastMsg.includes("429") ||
+      lastMsg.includes("RESOURCE_EXHAUSTED"))
+  ) {
+    lastError.code = "BUDGET_EXHAUSTED";
+  }
+
+  throw lastError;
 }
 
 /**

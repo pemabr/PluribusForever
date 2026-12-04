@@ -817,12 +817,17 @@ export function buildTargetedFilesContext(
       const fairShare =
         isForcedFull || remainingFiles === 1
           ? remainingBudget
-          : Math.max(14_000, Math.floor(remainingBudget / remainingFiles));
-      const allowedChars = Math.min(remainingBudget, Math.max(fairShare, Math.min(content.length, fullFileThreshold)));
+          : Math.max(12_000, Math.floor(remainingBudget / remainingFiles));
+      const targetRenderedChars = Math.min(remainingBudget, Math.max(fairShare, Math.min(content.length, fullFileThreshold)));
+      const rawBudgetChars = includeLineNumbers
+        ? Math.max(1500, Math.floor((targetRenderedChars - 300) * 0.84))
+        : Math.max(1500, targetRenderedChars - 300);
       let chunk = content;
       let isTruncated = false;
-      if (chunk.length > allowedChars) {
-        chunk = chunk.slice(0, allowedChars);
+      if (chunk.length > rawBudgetChars) {
+        // Prefer cutting on a newline boundary so line numbers and code stay clean
+        const cut = chunk.lastIndexOf("\n", rawBudgetChars);
+        chunk = chunk.slice(0, cut > rawBudgetChars * 0.6 ? cut : rawBudgetChars);
         isTruncated = true;
       }
       const renderedBody = includeLineNumbers ? formatNumberedLines(chunk, 1) : chunk;
@@ -831,10 +836,11 @@ export function buildTargetedFilesContext(
         : renderedBody;
       const totalLines = content.split(/\r?\n/).length;
       const label = isTruncated
-        ? `PARTIAL — truncated at ${allowedChars}/${content.length} chars for token budget; rest of file exists intact on disk${lineNumNote}`
+        ? `PARTIAL — truncated at ${chunk.length}/${content.length} chars for token budget; rest of file exists intact on disk${lineNumNote}`
         : `FULL — ${totalLines} lines${lineNumNote}`;
-      blocks.push(`=== FILE: ${rel} (${label}) ===\n${bodyWithNote}\n=== END FILE: ${rel} ===`);
-      usedChars += chunk.length;
+      const fullBlock = `=== FILE: ${rel} (${label}) ===\n${bodyWithNote}\n=== END FILE: ${rel} ===`;
+      blocks.push(fullBlock);
+      usedChars += fullBlock.length;
       continue;
     }
 

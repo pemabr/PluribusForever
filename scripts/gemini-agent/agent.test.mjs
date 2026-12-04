@@ -1492,6 +1492,7 @@ test("Patcher replace_lines applies multi-hunk edits bottom-up, strips accidenta
   assert.match(fs.readFileSync(abs, "utf8"), /namespaceMap = \{ rescued = true \},/);
 
   // 4. Single-line replace_lines without endLine, pure 0-line insert (endLine = startLine - 1),
+  //    replace_lines line deletion (replace: "" with valid startLine..endLine),
   //    replace_lines fallback to `search` when startLine/endLine omitted, and empty replace_lines no-op skip
   const flexLineRes = applyEditsAtomically(tmp, [
     { path: rel, mode: "replace_lines", startLine: 1, replace: "-- line 1 updated" },
@@ -1503,6 +1504,43 @@ test("Patcher replace_lines applies multi-hunk edits bottom-up, strips accidenta
   const finalTxt = fs.readFileSync(abs, "utf8");
   assert.match(finalTxt, /^-- line 1 updated\n-- inserted before line 2\nlocal CompatibilityMatrix = \{/);
   assert.match(finalTxt, /return CompatibilityMatrix -- ok/);
+
+  // 5. Pure line deletion via replace_lines with replace="" MUST apply (never skipped as no-op)
+  const deleteRes = applyEditsAtomically(tmp, [
+    { path: rel, mode: "replace_lines", startLine: 2, endLine: 2, replace: "" },
+  ]);
+  assert.equal(deleteRes.ok, true, `Expected replace_lines deletion to succeed: ${deleteRes.errors.join("; ")}`);
+  const afterDelete = fs.readFileSync(abs, "utf8");
+  assert.doesNotMatch(afterDelete, /-- inserted before line 2/);
+  assert.match(afterDelete, /^-- line 1 updated\nlocal CompatibilityMatrix = \{/);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("buildTargetedFilesContext accounts for line-number overhead so numbered output stays within maxTotalChars", async () => {
+  const { buildOrUpdateCodeIndex, buildTargetedFilesContext } = await import("./memory-index.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pluribus-ctx-budget-"));
+  fs.mkdirSync(path.join(tmp, "PluribusCore"), { recursive: true });
+  // Create two 40KB files with short lines (high line-number prefix ratio!)
+  const shortLineBody = Array.from({ length: 1800 }, (_, i) => `local v${i} = ${i}`).join("\n") + "\n";
+  fs.writeFileSync(path.join(tmp, "PluribusCore/BigA.lua"), shortLineBody, "utf8");
+  fs.writeFileSync(path.join(tmp, "PluribusCore/BigB.lua"), shortLineBody, "utf8");
+
+  const { index } = buildOrUpdateCodeIndex(tmp, null);
+  const ctx = buildTargetedFilesContext(tmp, ["PluribusCore/BigA.lua", "PluribusCore/BigB.lua"], {
+    index,
+    queryText: "BigA BigB",
+    maxTotalChars: 24_000,
+    fullFileThreshold: 50_000,
+    forceFullFiles: ["PluribusCore/BigA.lua"],
+    includeLineNumbers: true,
+  });
+
+  assert.ok(
+    ctx.text.length <= 28_000,
+    `Expected numbered context (${ctx.text.length} chars) to stay close to maxTotalChars=24000`
+  );
+  assert.ok(ctx.usedChars >= ctx.text.length - 10, "usedChars must accurately reflect rendered numbered output length");
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
