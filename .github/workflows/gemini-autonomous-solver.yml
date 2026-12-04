@@ -172,8 +172,8 @@ jobs:
               exit 1
             fi
 
-            git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG ($RELEASE_CHANNEL): $COMMIT_MSG"
             git push origin main || (git pull --rebase origin main && git push origin main)
+            git tag -fa "$RELEASE_TAG" -m "Release $RELEASE_TAG ($RELEASE_CHANNEL): $COMMIT_MSG"
             git push origin "$RELEASE_TAG"
 
             # Clean up merged temporary WIP branch
@@ -185,8 +185,8 @@ jobs:
               exit 0
             fi
             git commit -m "$COMMIT_MSG"
-            git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG ($RELEASE_CHANNEL): $COMMIT_MSG"
-            git push origin HEAD
+            git push origin HEAD || (git pull --rebase origin main && git push origin HEAD)
+            git tag -fa "$RELEASE_TAG" -m "Release $RELEASE_TAG ($RELEASE_CHANNEL): $COMMIT_MSG"
             git push origin "$RELEASE_TAG"
           fi
 

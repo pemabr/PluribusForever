@@ -173,9 +173,20 @@ export function listWipChangedFiles(repoRoot, baseRef = "origin/main") {
   const set = new Set();
   for (const chunk of [committed, working, untracked]) {
     for (const line of chunk.split(/\r?\n/)) {
-      const f = line.trim();
+      const f = line.trim().replace(/\\/g, "/");
       if (!f) continue;
-      if (f.startsWith(`${WIP_DIR_NAME}/`) || f.startsWith(".ai-state/")) continue;
+      if (
+        f.startsWith(`${WIP_DIR_NAME}/`) ||
+        f.startsWith(".ai-state/") ||
+        f.startsWith("node_modules/") ||
+        f.includes("/node_modules/") ||
+        f.startsWith("dist-release/") ||
+        f === "package-lock.json" ||
+        f.endsWith("/package-lock.json")
+      ) {
+        continue;
+      }
+      if (!f.startsWith("Pluribus") && !f.startsWith("tools/")) continue;
       set.add(f);
     }
   }

@@ -95,8 +95,8 @@ jobs:
             git commit -m "chore(db): bump to ${TAG} after local DB/NavMesh update [skip db-release]"
           fi
 
-          git tag -a "$TAG" -m "Local DB/NavMesh update ${TAG} (beta)"
-          git push origin main
+          git push origin main || (git pull --rebase origin main && git push origin main)
+          git tag -fa "$TAG" -m "Local DB/NavMesh update ${TAG} (beta)"
           git push origin "$TAG"
 
           # Automatically package & upload ONLY the changed addons (PluribusDB and/or PluribusNavigation) as beta

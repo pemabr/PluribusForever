@@ -11,6 +11,9 @@
  *  - Picking the calibrated release channel (alpha / beta / release)
  */
 
+import { recordPaidUsage, recordPaidQuotaExhausted } from "./budget.mjs";
+import { classifyPaidApiError } from "./checkpoint.mjs";
+
 export const DEFAULT_DECISION_MODEL = "gemini-decision-1";
 
 export const PLAN_RISK_RUBRIC = [
@@ -315,3 +318,131 @@ export function interpretPlanDecisions(
     executionDirective: directiveLines.join("\n"),
   };
 }
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withDecisionTimeout(promise, timeoutMs, label = "Gemini Decisions API call") {
+  if (!timeoutMs || timeoutMs <= 0) return promise;
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`);
+      err.code = "CALL_TIMEOUT";
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function parseDecisionRetryAfterSec(err) {
+  const msg = String(err?.message || err || "");
+  const m = msg.match(/retry(?:\s+in|\s+after)?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*s/i);
+  if (m) return Math.ceil(Number(m[1]));
+  const hdr = err?.response?.headers?.get?.("retry-after");
+  if (hdr && !Number.isNaN(Number(hdr))) return Math.ceil(Number(hdr));
+  return null;
+}
+
+/**
+ * Calls the Gemini Decisions API (`ai.decisions.create` on `v1beta`) with bare `gemini-decision-1`
+ * to evaluate calibrated yes/no (`noul`), choice (`choice`), and rubric (`score`) questions with
+ * zero output tokens. Never fabricates heuristic answers if the API fails.
+ *
+ * Lives in `decisions.mjs` (zero external SDK imports) so unit tests run cleanly from repo root
+ * without requiring `@google/genai` in root `node_modules`.
+ */
+export async function evaluateWithDecisionModel({
+  decisionsAi,
+  budgetState,
+  model = process.env.GEMINI_DECISION_MODEL || DEFAULT_DECISION_MODEL,
+  input,
+  questions,
+  timeoutMs = 2 * 60_000,
+}) {
+  if (!decisionsAi || !decisionsAi.decisions || typeof decisionsAi.decisions.create !== "function") {
+    throw new Error("Decisions API client is not configured (requires @google/genai >= 3.2.0 with apiVersion: 'v1beta').");
+  }
+
+  const modelId = normalizeDecisionModelId(model);
+  console.log(`[Decision Model] Calling ${modelId} (${Object.keys(questions || {}).length} calibrated question(s), v1beta)...`);
+
+  let lastError = null;
+  for (let retry = 0; retry < 2; retry++) {
+    try {
+      const response = await withDecisionTimeout(
+        decisionsAi.decisions.create({
+          model: modelId,
+          input,
+          questions,
+        }),
+        timeoutMs,
+        `decisions.create(${modelId})`
+      );
+
+      const usage = {
+        promptTokenCount: Number(response?.usage?.total_input_tokens ?? response?.usageMetadata?.promptTokenCount ?? 0),
+        candidatesTokenCount: Number(response?.usage?.total_output_tokens ?? 0),
+        thoughtsTokenCount: 0,
+        totalTokenCount: Number(response?.usage?.total_tokens ?? response?.usage?.total_input_tokens ?? 0),
+      };
+      if (budgetState) {
+        recordPaidUsage(budgetState, modelId, usage, new Date());
+      }
+
+      return {
+        model: modelId,
+        response,
+        usage,
+      };
+    } catch (err) {
+      lastError = err;
+      const msg = String(err?.message || err || "");
+      const msgLower = msg.toLowerCase();
+      const status = err?.status || err?.code;
+
+      if (err?.code === "CALL_TIMEOUT") throw err;
+
+      const kind = classifyPaidApiError(err);
+      if (kind === "PAID_KEY_UNAVAILABLE") {
+        const keyErr = new Error(`Decision model API key unavailable or invalid for ${modelId}: ${msg.slice(0, 200)}`);
+        keyErr.code = "PAID_KEY_UNAVAILABLE";
+        throw keyErr;
+      }
+
+      const isDailyOrBillingQuota =
+        msgLower.includes("perday") ||
+        msgLower.includes("per_day") ||
+        msgLower.includes("daily") ||
+        msgLower.includes("billing") ||
+        msgLower.includes("spending");
+
+      if (kind === "PAID_QUOTA_EXHAUSTED") {
+        if (!isDailyOrBillingQuota && retry === 0) {
+          const retrySec = parseDecisionRetryAfterSec(err);
+          const waitSec = retrySec ? Math.min(45, retrySec) : 10;
+          console.warn(`[Decision Model] Transient rate limit on ${modelId}; retrying once in ${waitSec}s...`);
+          await sleep(waitSec * 1000);
+          continue;
+        }
+        if (budgetState) {
+          recordPaidQuotaExhausted(budgetState, modelId, msg, new Date());
+        }
+        const quotaErr = new Error(`Decision model quota reached for ${modelId}: ${msg.slice(0, 200)}`);
+        quotaErr.code = "PAID_QUOTA_EXHAUSTED";
+        throw quotaErr;
+      }
+      if ((status === 503 || status === 500 || msg.includes("503") || msg.includes("UNAVAILABLE")) && retry === 0) {
+        await sleep(5000);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError || new Error(`Decision model call to ${modelId} failed.`);
+}
+
