@@ -1,46 +1,55 @@
 {
   "version": 1,
-  "pacificDay": "2026-12-03",
-  "updatedAt": "2026-12-04T05:27:27.665Z",
+  "pacificDay": "2026-12-04",
+  "updatedAt": "2026-12-04T10:16:01.188Z",
   "models": {
     "gemini-3.1-flash-lite": {
-      "requestsToday": 22,
-      "promptTokensToday": 296164,
-      "outputTokensToday": 221966,
-      "thoughtTokensToday": 65097,
-      "totalTokensToday": 583227,
-      "recentCalls": [
-        {
-          "ts": 1796362012832,
-          "tokens": 32554
-        },
-        {
-          "ts": 1796362044699,
-          "tokens": 32513
-        }
-      ],
+      "requestsToday": 0,
+      "promptTokensToday": 0,
+      "outputTokensToday": 0,
+      "thoughtTokensToday": 0,
+      "totalTokensToday": 0,
+      "recentCalls": [],
       "cooldownUntil": 0,
       "dailyExhausted": false,
       "observedDailyCap": null,
       "lastError": null
     },
     "gemini-4-hydrogen": {
-      "requestsToday": 2,
-      "promptTokensToday": 59326,
-      "outputTokensToday": 1298,
-      "thoughtTokensToday": 8712,
-      "totalTokensToday": 69336,
+      "requestsToday": 0,
+      "promptTokensToday": 0,
+      "outputTokensToday": 0,
+      "thoughtTokensToday": 0,
+      "totalTokensToday": 0,
       "recentCalls": [],
       "cooldownUntil": 0,
-      "dailyExhausted": true,
+      "dailyExhausted": false,
       "observedDailyCap": 2,
-      "lastError": "{\"error\":{\"code\":429,\"message\":\"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: "
+      "lastError": null
     }
   },
-  "history": [],
-  "runsToday": 11,
+  "paidModels": {},
+  "history": [
+    {
+      "pacificDay": "2026-12-03",
+      "solvedIssues": 0,
+      "proactiveRuns": 0,
+      "models": {
+        "gemini-3.1-flash-lite": {
+          "requests": 22,
+          "tokens": 583227,
+          "observedDailyCap": null
+        },
+        "gemini-4-hydrogen": {
+          "requests": 2,
+          "tokens": 69336,
+          "observedDailyCap": 2
+        }
+      }
+    }
+  ],
+  "runsToday": 1,
   "solvedIssuesToday": 0,
   "proactiveRunsToday": 0,
-  "paidModels": {},
   "auditCursor": 3
 }
