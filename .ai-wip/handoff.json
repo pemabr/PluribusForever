@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "issueNumber": 8,
+  "branch": "ai/issue-8",
+  "targetFiles": [
+    "PluribusHealer/Modules/HiveHealBot.lua",
+    "PluribusCore/UI/AddonManager.lua",
+    "PluribusCore/UI/MainFrame.lua",
+    "PluribusCore/Core/CharacterManager.lua",
+    "PluribusRaid/Modules/HiveRaidTools.lua",
+    "PluribusCore/CompatibilityMatrix.lua"
+  ],
+  "completedFreeAttempts": 0,
+  "completedPaidAttempts": 0,
+  "handoffCount": 0,
+  "phase": "free",
+  "pauseReason": "api_unavailable",
+  "lastModelUsed": "",
+  "lastPlanSummary": "",
+  "lastValidationFeedback": "",
+  "partialEditsApplied": [],
+  "notes": "Paused cleanly because the Gemini API experienced a temporary 503 high-demand spike. Partial edits and attempt state are preserved on this branch for automatic retry.",
+  "savedAt": "2026-12-04T20:10:32.395Z"
+}
