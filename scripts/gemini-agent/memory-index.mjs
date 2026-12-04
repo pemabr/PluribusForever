@@ -635,38 +635,78 @@ export function buildTargetedFilesContext(
     maxTotalChars = 95_000,
     fullFileThreshold = 14_000,
     paddingLines = 22,
+    forceFullFiles = [],
   } = {}
 ) {
   const signals = extractQuerySignals(queryText);
+  const forceFullSet = new Set(
+    (Array.isArray(forceFullFiles) ? forceFullFiles : [...(forceFullFiles || [])])
+      .map((p) => normalizeRelPath(p))
+      .filter(Boolean)
+  );
+
+  // Pin forceFullFiles (e.g. files whose previous search block failed) to the front so they are NEVER starved
+  const orderedPaths = [];
+  const seenPaths = new Set();
+  for (const rawRel of [...filePaths]) {
+    const rel = normalizeRelPath(rawRel);
+    if (!rel || seenPaths.has(rel)) continue;
+    if (forceFullSet.has(rel)) {
+      orderedPaths.push(rel);
+      seenPaths.add(rel);
+    }
+  }
+  for (const rawRel of filePaths) {
+    const rel = normalizeRelPath(rawRel);
+    if (!rel || seenPaths.has(rel)) continue;
+    orderedPaths.push(rel);
+    seenPaths.add(rel);
+  }
+
+  // Filter to existing allowed files up front so we can divide remaining budget fairly across remaining files
+  const validFiles = orderedPaths.filter((rel) => isAllowedEditPath(rel) && fs.existsSync(path.join(repoRoot, rel)));
+
   const blocks = [];
   let usedChars = 0;
   let fullBytesTotal = 0;
   let slicedFilesCount = 0;
 
-  for (const rawRel of filePaths) {
-    const rel = normalizeRelPath(rawRel);
-    if (!isAllowedEditPath(rel)) continue;
+  for (let fileIdx = 0; fileIdx < validFiles.length; fileIdx++) {
+    const rel = validFiles[fileIdx];
     const abs = path.join(repoRoot, rel);
-    if (!fs.existsSync(abs)) continue;
-
     const content = fs.readFileSync(abs, "utf8");
     fullBytesTotal += content.length;
+
     const remainingBudget = maxTotalChars - usedChars;
     if (remainingBudget < 2500) break;
 
+    const remainingFiles = validFiles.length - fileIdx;
+    const isForcedFull = forceFullSet.has(rel);
     const entry = index?.files?.[rel] || null;
     const shouldSlice =
+      !isForcedFull &&
       content.length > fullFileThreshold &&
       entry &&
       Array.isArray(entry.symbols) &&
       entry.symbols.length >= 2;
 
     if (!shouldSlice) {
+      // Reserve headroom for subsequent files unless this file is explicitly pinned or small
+      const fairShare =
+        isForcedFull || remainingFiles === 1
+          ? remainingBudget
+          : Math.max(14_000, Math.floor(remainingBudget / remainingFiles));
+      const allowedChars = Math.min(remainingBudget, Math.max(fairShare, Math.min(content.length, fullFileThreshold)));
       let chunk = content;
-      if (chunk.length > remainingBudget) {
-        chunk = chunk.slice(0, remainingBudget) + "\n-- [TRUNCATED FOR TOKEN BUDGET] --\n";
+      let isTruncated = false;
+      if (chunk.length > allowedChars) {
+        chunk = chunk.slice(0, allowedChars) + "\n-- [TRUNCATED FOR TOKEN BUDGET — remaining lines exist intact on disk] --\n";
+        isTruncated = true;
       }
-      blocks.push(`=== FILE: ${rel} (FULL) ===\n${chunk}\n=== END FILE: ${rel} ===`);
+      const label = isTruncated
+        ? `PARTIAL — truncated at ${allowedChars}/${content.length} chars for token budget; rest of file exists intact on disk`
+        : "FULL";
+      blocks.push(`=== FILE: ${rel} (${label}) ===\n${chunk}\n=== END FILE: ${rel} ===`);
       usedChars += chunk.length;
       continue;
     }
@@ -710,11 +750,14 @@ export function buildTargetedFilesContext(
       .join("\n");
 
     const sectionChunks = [
-      `=== FILE: ${rel} (INDEXED SLICE — ${totalLines} lines total, showing header + relevant sections verbatim) ===`,
+      `=== FILE: ${rel} (INDEXED SLICE — ${totalLines} lines total; omitted lines exist intact on disk — NEVER copy '-- [VERBATIM LINES ...]' markers into edits) ===`,
       `-- Symbol Index (${entry.symbols.length} symbols):\n${tocLines}`,
     ];
 
-    const perFileBudget = Math.min(remainingBudget, Math.max(12_000, Math.floor(maxTotalChars * 0.45)));
+    const perFileBudget = Math.min(
+      remainingBudget,
+      Math.max(10_000, Math.floor(remainingBudget / Math.max(1, remainingFiles)))
+    );
     let fileChars = sectionChunks.join("\n").length;
 
     for (const [start, end] of merged) {

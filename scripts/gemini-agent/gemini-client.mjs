@@ -144,7 +144,9 @@ export async function generateWithBudget({
 
   let lastError = null;
 
-  for (const choice of route) {
+  for (let routeIdx = 0; routeIdx < route.length; routeIdx++) {
+    const choice = route[routeIdx];
+    const hasNextChoice = routeIdx < route.length - 1;
     const modelId = choice.model;
 
     // Pre-flight exact token count (free endpoint on Gemini API)
@@ -201,13 +203,14 @@ export async function generateWithBudget({
     let jsonRetries = 0;
     let transientRetries = 0;
     let rateLimitRetries = 0;
+    let activeContents = contents;
 
     while (true) {
       try {
         const response = await withCallTimeout(
           ai.models.generateContent({
             model: modelId,
-            contents,
+            contents: activeContents,
             config: requestConfig,
           }),
           timeoutMs,
@@ -287,12 +290,29 @@ export async function generateWithBudget({
           break;
         }
 
-        // JSON parse/truncation failure on schema output: retry once, then cascade to the next stronger model!
+        // JSON parse/truncation failure on schema output:
+        // If MAX_TOKENS runaway happened and another fallback model exists in the route, cascade immediately
+        // instead of burning another 16k output tokens repeating the same degenerate loop.
         if (err instanceof SyntaxError || err?.code === "INVALID_MODEL_JSON") {
           err.code = "INVALID_MODEL_JSON";
+          const hitMaxTokens = /MAX_TOKENS/i.test(msg);
+          if (hitMaxTokens && hasNextChoice) {
+            console.warn(
+              `[Router] Truncated MAX_TOKENS JSON from ${modelId} (${msg.slice(0, 140)}); cascading directly to next model in route.`
+            );
+            break;
+          }
           if (jsonRetries === 0) {
             jsonRetries++;
-            console.warn(`[Router] Malformed/truncated JSON from ${modelId} (${msg.slice(0, 160)}), retrying once...`);
+            if (requestConfig.thinkingConfig?.thinkingLevel === THINKING_ENUM_MAP.MINIMAL) {
+              requestConfig.thinkingConfig = { thinkingLevel: THINKING_ENUM_MAP.LOW };
+            }
+            if (typeof activeContents === "string") {
+              activeContents =
+                activeContents +
+                "\n\nCRITICAL FORMAT REMINDER: Your previous JSON response was malformed/truncated. Return concise valid JSON with small surgical search/replace hunks (under 40 lines each) and NEVER repeat characters or dump whole files.";
+            }
+            console.warn(`[Router] Malformed/truncated JSON from ${modelId} (${msg.slice(0, 160)}), retrying once with stricter reminder...`);
             continue;
           }
           console.warn(`[Router] Repeated malformed/truncated JSON from ${modelId}; cascading to next model in route.`);

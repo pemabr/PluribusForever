@@ -32,16 +32,33 @@ function normalizeLineForFlexibleMatch(line) {
     .replace(/[\t ]+$/, "");
 }
 
+function stripSyntheticContextMarkers(text) {
+  return String(text ?? "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter(
+      (line) =>
+        !/^\s*--\s*\[VERBATIM LINES \d+-\d+ of \d+\]\s*--\s*$/.test(line) &&
+        !/^\s*--\s*\[TRUNCATED FOR TOKEN BUDGET[^\]]*\]\s*--\s*$/.test(line)
+    )
+    .join("\n");
+}
+
 /**
  * Safe fallback when exact `indexOf(search)` misses solely because Lua files use tabs
- * while the model emitted spaces (or trailing spaces/CRLF differed).
+ * while the model emitted spaces (or trailing spaces/CRLF/outer blank lines differed).
  * ONLY succeeds when there is a single unambiguous match in the file.
  */
 function findUniqueFlexibleSpan(content, search) {
-  const searchLines = String(search ?? "").replace(/\r\n/g, "\n").split("\n");
-  // Trim leading/trailing empty lines only if search has >= 2 non-empty lines
+  let searchLines = String(search ?? "").replace(/\r\n/g, "\n").split("\n");
+  // Trim spurious leading/trailing empty lines only if search has >= 2 non-empty lines
+  const nonEmptyCount = searchLines.filter((l) => l.trim().length > 0).length;
+  if (nonEmptyCount >= 2) {
+    while (searchLines.length > 0 && searchLines[0].trim() === "") searchLines.shift();
+    while (searchLines.length > 0 && searchLines[searchLines.length - 1].trim() === "") searchLines.pop();
+  }
   const normSearch = searchLines.map(normalizeLineForFlexibleMatch);
-  if (normSearch.every((l) => l === "")) return { kind: "not_found" };
+  if (normSearch.length === 0 || normSearch.every((l) => l === "")) return { kind: "not_found" };
 
   // Build line start/end offsets in `content`
   const lineOffsets = [];
@@ -79,6 +96,29 @@ function findUniqueFlexibleSpan(content, search) {
     return { kind: "unique", start: matches[0].start, end: matches[0].end };
   }
   return { kind: "not_found" };
+}
+
+function buildSearchMismatchHint(content, search) {
+  const searchLines = String(search ?? "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map(normalizeLineForFlexibleMatch)
+    .filter((l) => l.length >= 10);
+  if (searchLines.length === 0) return "";
+
+  const fileLines = content.split("\n").map(normalizeLineForFlexibleMatch);
+  const anchor = searchLines[0];
+  const hitLines = [];
+  for (let i = 0; i < fileLines.length; i++) {
+    if (fileLines[i] === anchor || (anchor.length >= 18 && fileLines[i].includes(anchor))) {
+      hitLines.push(i + 1);
+      if (hitLines.length >= 3) break;
+    }
+  }
+  if (hitLines.length > 0) {
+    return ` (Hint: search line 1 matched near L${hitLines.join("/L")}, but subsequent lines differed — copy the exact verbatim lines from the file.)`;
+  }
+  return "";
 }
 
 /**
@@ -190,8 +230,8 @@ export function applyEditsAtomically(repoRoot, edits = []) {
           errors.push(`Edit #${idx + 1} (${rel}): target file does not exist.`);
           break;
         }
-        const search = rawSearch;
-        const replacement = rawReplace;
+        const search = stripSyntheticContextMarkers(rawSearch);
+        const replacement = stripSyntheticContextMarkers(rawReplace);
         if (!search.trim()) {
           errors.push(
             `Edit #${idx + 1} (${rel}): search block is empty. In 'replace' mode, copy 2-5 existing verbatim lines from ${rel} into 'search' as an anchor and include those anchor lines plus your new code in 'replace' (or omit untouched files from 'edits').`
@@ -219,7 +259,8 @@ export function applyEditsAtomically(repoRoot, edits = []) {
             errors.push(`Edit #${idx + 1} (${rel}): search block matched multiple locations (whitespace-normalized); include more surrounding context.`);
             break;
           } else {
-            errors.push(`Edit #${idx + 1} (${rel}): exact search block not found in file.`);
+            const hint = buildSearchMismatchHint(current, search);
+            errors.push(`Edit #${idx + 1} (${rel}): exact search block not found in file.${hint}`);
             break;
           }
         }

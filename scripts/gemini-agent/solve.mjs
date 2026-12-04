@@ -751,12 +751,26 @@ async function solveIssue({
 
     const isPaidPhase = nextStep.phase === "paid_neon";
     const queryForContext = `${issue.title}\n${(issue.body || "").slice(0, 3000)}\n${validationFeedback.slice(0, 1500)}`;
+    // Any file that failed patch application or validation on a prior attempt MUST be shown verbatim in FULL
+    const feedbackForcedFiles = [
+      ...new Set(
+        (validationFeedback.match(/(?:Pluribus[A-Za-z0-9_]*|tools)\/[A-Za-z0-9_./-]+\.(?:lua|py|toc)/g) || []).filter(
+          (p) => isAllowedEditPath(p) && fs.existsSync(path.join(REPO_ROOT, p))
+        )
+      ),
+    ];
+    for (const forced of feedbackForcedFiles) {
+      if (!targetFiles.includes(forced)) {
+        targetFiles = [forced, ...targetFiles].slice(0, 8);
+      }
+    }
     const targetedCtx = codeIndex
       ? buildTargetedFilesContext(REPO_ROOT, targetFiles, {
           index: codeIndex,
           queryText: queryForContext,
-          maxTotalChars: isPaidPhase ? 180_000 : nextStep.attemptNumber === 1 ? 65_000 : 100_000,
+          maxTotalChars: isPaidPhase ? 180_000 : nextStep.attemptNumber === 1 ? 65_000 : 105_000,
           fullFileThreshold: isPaidPhase ? 28_000 : 14_000,
+          forceFullFiles: feedbackForcedFiles,
         })
       : { text: readFilesContext(targetFiles, isPaidPhase ? 220_000 : 110_000), estimatedTokensSaved: 0, slicedFilesCount: 0 };
     const filesContext = targetedCtx.text;
@@ -888,6 +902,7 @@ async function solveIssue({
                       queryText: queryForContext,
                       maxTotalChars: 180_000,
                       fullFileThreshold: 28_000,
+                      forceFullFiles: feedbackForcedFiles,
                     }).text
                   : readFilesContext(targetFiles, 220_000);
               }

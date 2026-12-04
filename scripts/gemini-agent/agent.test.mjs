@@ -1292,6 +1292,64 @@ test("Patcher handles empty no-op edits, safe full-content fallback, append mode
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test("Context builder pins forceFullFiles without starving late files, and patcher strips slice markers & gives line hints", async () => {
+  const { buildOrUpdateCodeIndex, buildTargetedFilesContext } = await import("./memory-index.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pluribus-ctx-pin-"));
+  fs.mkdirSync(path.join(tmp, "PluribusCore"), { recursive: true });
+
+  const hugeFiller = Array.from({ length: 450 }, (_, i) => `\tlocal huge_${i} = ${i} -- filler`).join("\n");
+  const bigFile = `function BigMod:A()\n${hugeFiller}\nend\nfunction BigMod:B()\n\treturn 2\nend\n`;
+  const lateFile = `-- CompatibilityMatrix\nfunction Compat:Init()\n\treturn true\nend\nfunction Compat:CheckNamespaceIsolation()\n\tlocal sentinel = "END_MARKER_VISIBLE"\n\treturn sentinel\nend\n`;
+
+  fs.writeFileSync(path.join(tmp, "PluribusCore", "BigA.lua"), bigFile, "utf8");
+  fs.writeFileSync(path.join(tmp, "PluribusCore", "BigB.lua"), bigFile, "utf8");
+  fs.writeFileSync(path.join(tmp, "PluribusCore", "CompatibilityMatrix.lua"), lateFile, "utf8");
+
+  const { index } = buildOrUpdateCodeIndex(tmp);
+  const ctx = buildTargetedFilesContext(
+    tmp,
+    ["PluribusCore/BigA.lua", "PluribusCore/BigB.lua", "PluribusCore/CompatibilityMatrix.lua"],
+    {
+      index,
+      queryText: "CompatibilityMatrix CheckNamespaceIsolation",
+      maxTotalChars: 24_000,
+      fullFileThreshold: 4_000,
+      forceFullFiles: ["PluribusCore/CompatibilityMatrix.lua"],
+    }
+  );
+  // Pinned file must come FIRST and be rendered in FULL verbatim
+  const idxCompat = ctx.text.indexOf("=== FILE: PluribusCore/CompatibilityMatrix.lua (FULL) ===");
+  const idxBigA = ctx.text.indexOf("=== FILE: PluribusCore/BigA.lua");
+  assert.ok(idxCompat >= 0 && idxCompat < idxBigA, "Pinned file must appear first in FULL");
+  assert.match(ctx.text, /END_MARKER_VISIBLE/);
+
+  // Patcher strips accidental synthetic `-- [VERBATIM LINES ...]` markers and trims outer newlines
+  const stripRes = applyEditsAtomically(tmp, [
+    {
+      path: "PluribusCore/CompatibilityMatrix.lua",
+      mode: "replace",
+      search: "\n-- [VERBATIM LINES 5-8 of 8] --\nfunction Compat:CheckNamespaceIsolation()\n    local sentinel = \"END_MARKER_VISIBLE\"\n",
+      replace: "function Compat:CheckNamespaceIsolation()\n\tlocal sentinel = \"PATCHED_OK\"",
+    },
+  ]);
+  assert.equal(stripRes.ok, true);
+  assert.match(fs.readFileSync(path.join(tmp, "PluribusCore", "CompatibilityMatrix.lua"), "utf8"), /PATCHED_OK/);
+
+  // Patcher provides line-number hint when line 1 matches but later lines differ
+  const hintRes = applyEditsAtomically(tmp, [
+    {
+      path: "PluribusCore/CompatibilityMatrix.lua",
+      mode: "replace",
+      search: "function Compat:CheckNamespaceIsolation()\n\tlocal wrong = 999",
+      replace: "function Compat:CheckNamespaceIsolation()\n\tlocal fixed = 1",
+    },
+  ]);
+  assert.equal(hintRes.ok, false);
+  assert.match(hintRes.errors[0], /Hint: search line 1 matched near L5/);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 
 
 
