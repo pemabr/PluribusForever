@@ -682,11 +682,15 @@ function PluribusHiveRaidTools:CreateMarkerBar()
 	local row1Lbl = UI:CreateLabel(bar, "Ziel", 0.65, 0.76, 0.88, "GameFontHighlightSmall")
 	row1Lbl:SetPoint("TOPLEFT", bar, "TOPLEFT", 8, -11)
 
-	-- Row 1: 8 Target Raid Icons (Skull -> Star)
+	local useKeyDown = (GetCVarBool and GetCVarBool("ActionButtonUseKeyDown")) and true or false
+	local targetClickReg = useKeyDown and "LeftButtonDown" or "LeftButtonUp"
+	self.targetMarkerButtons = {}
+
+	-- Row 1: 8 Target Raid Icons (Skull -> Star) — pure untainted SecureActionButtonTemplate (/tm)
 	local x = 36
 	for idx = 8, 1, -1 do
 		local info = RAID_ICON_COORDS[idx]
-		local btn = CreateFrame("Button", nil, bar)
+		local btn = CreateFrame("Button", "PluribusTargetMarkerBtn" .. tostring(idx), bar, "SecureActionButtonTemplate")
 		btn:SetSize(22, 22)
 		btn:SetPoint("TOPLEFT", bar, "TOPLEFT", x, -7)
 		local tex = btn:CreateTexture(nil, "ARTWORK")
@@ -694,13 +698,18 @@ function PluribusHiveRaidTools:CreateMarkerBar()
 		tex:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcons")
 		tex:SetTexCoord(info[1], info[2], info[3], info[4])
 		btn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-		btn:SetScript("OnClick", function()
-			if SetRaidTarget then pcall(SetRaidTarget, "target", idx) end
-		end)
+		btn:RegisterForClicks(targetClickReg)
+		btn:SetAttribute("type1", "macro")
+		btn:SetAttribute("macrotext1", "/tm " .. tostring(idx))
+		btn:SetAttribute("shift-type1", "macro")
+		btn:SetAttribute("shift-macrotext1", "/tm [@mouseover,exists] " .. tostring(idx))
+		self.targetMarkerButtons[idx] = btn
 		btn:SetScript("OnEnter", function(selfB)
 			if GameTooltip then
 				GameTooltip:SetOwner(selfB, "ANCHOR_BOTTOM")
 				GameTooltip:AddLine("Ziel markieren: " .. info[5], 1, 1, 1)
+				GameTooltip:AddLine("Linksklick: Aktuelles Ziel markieren", 0.85, 0.92, 1)
+				GameTooltip:AddLine("Shift+Linksklick: Mouseover-Ziel markieren", 0.78, 0.88, 0.98)
 				GameTooltip:Show()
 			end
 		end)
@@ -708,15 +717,34 @@ function PluribusHiveRaidTools:CreateMarkerBar()
 		x = x + 24
 	end
 
-	-- Clear Target Mark button
-	local clrBtn = UI:CreateButton(bar, "X", 22, 22, function()
-		if SetRaidTarget then pcall(SetRaidTarget, "target", 0) end
-	end)
+	-- Clear Target Mark button — pure untainted SecureActionButtonTemplate (/tm 0)
+	local clrBtn = CreateFrame("Button", "PluribusTargetMarkerClearBtn", bar, "SecureActionButtonTemplate")
+	clrBtn:SetSize(22, 22)
 	clrBtn:SetPoint("TOPLEFT", bar, "TOPLEFT", x, -7)
+	local clrBorder = clrBtn:CreateTexture(nil, "BACKGROUND", nil, -2)
+	clrBorder:SetAllPoints()
+	clrBorder:SetColorTexture(0.92, 0.34, 0.34, 0.92)
+	local clrFill = clrBtn:CreateTexture(nil, "BACKGROUND", nil, -1)
+	clrFill:SetPoint("TOPLEFT", 1, -1)
+	clrFill:SetPoint("BOTTOMRIGHT", -1, 1)
+	clrFill:SetColorTexture(0.24, 0.09, 0.11, 0.95)
+	local clrLbl = clrBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	clrLbl:SetPoint("CENTER")
+	clrLbl:SetTextColor(0.98, 0.76, 0.76)
+	clrLbl:SetText("X")
+	clrBtn:RegisterForClicks(targetClickReg)
+	clrBtn:SetAttribute("type1", "macro")
+	clrBtn:SetAttribute("macrotext1", "/tm 0")
+	clrBtn:SetAttribute("shift-type1", "macro")
+	clrBtn:SetAttribute("shift-macrotext1", "/tm [@mouseover,exists] 0")
+	clrBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	self.targetMarkerClearBtn = clrBtn
 	clrBtn:SetScript("OnEnter", function(selfB)
 		if GameTooltip then
 			GameTooltip:SetOwner(selfB, "ANCHOR_BOTTOM")
 			GameTooltip:AddLine("Ziel-Markierung entfernen", 1, 1, 1)
+			GameTooltip:AddLine("Linksklick: Markierung vom Ziel entfernen", 0.85, 0.92, 1)
+			GameTooltip:AddLine("Shift+Linksklick: Markierung vom Mouseover entfernen", 0.78, 0.88, 0.98)
 			GameTooltip:Show()
 		end
 	end)
@@ -827,7 +855,6 @@ function PluribusHiveRaidTools:CreateMarkerBar()
 	row2Lbl:SetPoint("LEFT", pinRow, "LEFT", 8, -1)
 
 	local hasNativeWM = (_G.PlaceRaidMarker ~= nil) or (_G.ClearRaidMarker ~= nil)
-	local useKeyDown = (GetCVarBool and GetCVarBool("ActionButtonUseKeyDown")) and true or false
 	self.worldPinButtons = {}
 
 	local px = 36

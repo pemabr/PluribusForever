@@ -29,6 +29,16 @@ local function GetPlayerRace()
 	return select(2, UnitRace("player"))
 end
 
+local _accountTagSeq = 0
+
+local function HashString32(str)
+	local h = 5381
+	for i = 1, #str do
+		h = (h * 33 + string.byte(str, i)) % 2147483647
+	end
+	return h
+end
+
 -- Stable Blizzard account fingerprint: uses BattleTag when Battle.net is available,
 -- and always persists an account-wide SavedVariables fingerprint (WoW SavedVariables are per-Blizzard-account!).
 local function ResolveBlizzardAccountTag()
@@ -43,8 +53,49 @@ local function ResolveBlizzardAccountTag()
 		btag = _G.PluribusCoreDB.blizzardAccountTag
 	end
 	if not btag then
-		local seed = string.format("%s-%d-%d", tostring((GetRealmName and GetRealmName()) or "Forever"), time and time() or 0, math.random(100000, 999999))
-		btag = "ACCT_" .. seed:gsub("[^%w]", "")
+		_accountTagSeq = _accountTagSeq + 1
+		local realm = tostring((GetRealmName and GetRealmName()) or "Forever")
+		local cleanRealm = realm:gsub("[^%w]", "")
+		if cleanRealm == "" then cleanRealm = "Forever" end
+		local guid = tostring((UnitGUID and UnitGUID("player")) or "")
+		local playerName = tostring((UnitName and UnitName("player")) or "")
+		local nowSec = (time and time()) or 0
+		local subMs = 0
+		if debugprofilestop then
+			local okMs, v = pcall(debugprofilestop)
+			if okMs and type(v) == "number" then
+				subMs = math.floor(v * 10) % 1000000
+			end
+		elseif GetTime then
+			local okT, v = pcall(GetTime)
+			if okT and type(v) == "number" then
+				subMs = math.floor(v * 1000) % 1000000
+			end
+		end
+
+		local entropyInput = string.format("%s|%s|%s|%d|%d|%d", realm, guid, playerName, nowSec, subMs, _accountTagSeq)
+		local identityHash = HashString32(entropyInput)
+
+		-- Guard math.randomseed since WoW's sandboxed Lua often strips it
+		if type(math.randomseed) == "function" then
+			pcall(math.randomseed, (nowSec + subMs + identityHash + _accountTagSeq) % 2147483647)
+			if type(math.random) == "function" then
+				math.random()
+				math.random()
+			end
+		end
+
+		local randVal
+		if type(_G.fastrandom) == "function" then
+			local okR, r = pcall(_G.fastrandom, 100000, 999999)
+			if okR and type(r) == "number" then randVal = r end
+		end
+		if not randVal and type(math.random) == "function" then
+			randVal = math.random(100000, 999999)
+		end
+		randVal = randVal or ((identityHash + subMs + _accountTagSeq) % 900000 + 100000)
+
+		btag = string.format("ACCT_%s_%06X_%d_%06d", cleanRealm, identityHash % 0x1000000, nowSec, randVal)
 	end
 	if _G.PluribusCoreDB then
 		_G.PluribusCoreDB.blizzardAccountTag = btag

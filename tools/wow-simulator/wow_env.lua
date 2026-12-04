@@ -201,10 +201,12 @@ function SIM:RecordError(context, msg)
 	table.insert(SIM.errors, entry)
 end
 
-function SIM:RecordCombatViolation(frameName, method)
+function SIM:RecordCombatViolation(frameName, method, kind)
 	local trace = debug.traceback("", 3)
+	local tag = kind or "ADDON_ACTION_BLOCKED"
 	local msg = string.format(
-		"ADDON_ACTION_BLOCKED: '%s:%s()' called during InCombatLockdown()!%s",
+		"%s: '%s:%s()' called during protected restriction!%s",
+		tag,
 		tostring(frameName or "ProtectedFrame"),
 		tostring(method),
 		trace and ("\n" .. trace) or ""
@@ -921,7 +923,13 @@ UnitIsFriend = function(a, b) return b ~= "target" end
 UnitIsEnemy = function(a, b) return b == "target" end
 UnitCanAttack = function(a, b) return b == "target" end
 UnitInRange = function() return true, true end
-CheckInteractDistance = function() return true end
+CheckInteractDistance = function(unit, distIndex)
+	if SIM.inCombat then
+		SIM:RecordCombatViolation("BlizzardAPI", "CheckInteractDistance", "ADDON_ACTION_BLOCKED")
+		return nil
+	end
+	return true
+end
 UnitClassification = function(u) return (u == "target") and "worldboss" or "normal" end
 UnitCreatureType = function() return "Elemental" end
 UnitReaction = function(a, b) return (b == "target") and 2 or 5 end
@@ -941,7 +949,9 @@ UnitBuff = function(u, idx) return UnitAura(u, idx, "HELPFUL") end
 UnitDebuff = function(u, idx) return UnitAura(u, idx, "HARMFUL") end
 C_UnitAuras = { GetAuraDataByIndex = function() return nil end }
 GetRaidTargetIndex = function() return nil end
-SetRaidTarget = function() end
+SetRaidTarget = function(unit, index)
+	SIM:RecordCombatViolation("BlizzardAPI", "SetRaidTarget", "ADDON_ACTION_FORBIDDEN")
+end
 GetReadyCheckStatus = function() return "ready" end
 DoReadyCheck = function() end
 GetMasterLootCandidate = function() return "Testpaladin" end
@@ -1081,7 +1091,11 @@ GetNumSpellTabs = function() return 1 end
 GetSpellTabInfo = function() return "Holy", "Interface\\Icons\\Spell_Holy_FlashHeal", 0, 2 end
 GetSpellBookItemName = function(i) return (i == 1) and "Flash of Light" or "Cleanse", "Rank 6" end
 GetSpellBookItemInfo = function() return "SPELL", 19750 end
-C_Spell = { GetSpellInfo = function(id) return { name = "Flash of Light", iconID = 135907, spellID = tonumber(id) or 19750 } end }
+IsSpellInRange = function(spell, unit) return 1 end
+C_Spell = {
+	GetSpellInfo = function(id) return { name = "Flash of Light", iconID = 135907, spellID = tonumber(id) or 19750 } end,
+	IsSpellInRange = function(spell, unit) return true end,
+}
 GetNumSkillLines = function() return 2 end
 GetSkillLineInfo = function(i)
 	if i == 1 then return "Professions", 1, false, 0, 0, 0, 0, 0, 0, 0, 0, 0 end

@@ -11,8 +11,10 @@ import {
   formatBudgetMarkdown,
 } from "./budget.mjs";
 import {
+  createDecisionsClient,
   createGeminiClient,
   createPaidGeminiClient,
+  evaluateWithDecisionModel,
   generateWithBudget,
   generateWithPaidModel,
 } from "./gemini-client.mjs";
@@ -23,6 +25,8 @@ import {
   DEFAULT_MAX_HANDOFFS,
   DEFAULT_MIN_ATTEMPT_HEADROOM_MIN,
   DEFAULT_PAID_MAX_ATTEMPTS,
+  DEFAULT_PAID_PLAN_MODE,
+  DEFAULT_PAID_THINKING_LEVEL,
   DEFAULT_SOFT_TIMEOUT_MIN,
   DEFAULT_STALE_LOCK_MIN,
   allowPaidEscalationForIssue,
@@ -32,6 +36,11 @@ import {
   getTimeBudgetStatus,
   parseSolverCheckpoint,
 } from "./checkpoint.mjs";
+import {
+  DEFAULT_DECISION_MODEL,
+  buildPlanDecisionRequest,
+  interpretPlanDecisions,
+} from "./decisions.mjs";
 import {
   WIP_HANDOFF_REL,
   getWipBranchDiffSummary,
@@ -71,6 +80,77 @@ const LOCATE_SCHEMA = {
     },
   },
   required: ["files", "plan"],
+};
+
+const PLAN_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    rootCause: {
+      type: Type.STRING,
+      description: "Concrete technical root cause of the issue in Warcraft Forever 1.60.1 / Lua 5.1.",
+    },
+    targetFiles: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: "Up to 8 repository-relative file paths inside non-DB Pluribus* addon directories or tools/ needed for the fix.",
+    },
+    approachOptions: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING, description: "Short snake_case identifier such as 'secure_macro_buttons' or 'combat_guard_fallback'" },
+          summary: { type: Type.STRING, description: "Concise description of this implementation approach." },
+          tradeoffs: { type: Type.STRING, description: "Key trade-offs, compatibility notes, or edge cases." },
+          riskLevel: { type: Type.STRING, description: "'low', 'medium', or 'high'" },
+        },
+        required: ["id", "summary", "tradeoffs", "riskLevel"],
+      },
+      description: "2-3 concrete candidate implementation approaches for the decision model to choose between.",
+    },
+    clarifyingQuestions: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING, description: "Short snake_case question ID" },
+          question: { type: Type.STRING, description: "Specific architectural or behavioral design choice to decide." },
+          options: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                id: { type: Type.STRING, description: "Short snake_case option ID" },
+                label: { type: Type.STRING, description: "Short option label" },
+                description: { type: Type.STRING, description: "What this option means in Lua/WoW behavior" },
+              },
+              required: ["id", "label", "description"],
+            },
+          },
+        },
+        required: ["id", "question", "options"],
+      },
+      description: "0-3 structured clarifying design questions with 2-4 concrete options each for the decision model to resolve.",
+    },
+    steps: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: "Ordered, surgical edit steps to apply once the decision model approves the plan.",
+    },
+    recommendedChannel: {
+      type: Type.STRING,
+      description: "Recommended release channel: 'alpha', 'beta', or 'release'.",
+    },
+    recommendedBump: {
+      type: Type.STRING,
+      description: "Recommended SemVer bump: 'patch', 'minor', or 'major'.",
+    },
+    cannotSolveReason: {
+      type: Type.STRING,
+      description: "Empty string if solvable. Non-empty ONLY if this issue truly cannot be solved via automated code edits.",
+    },
+  },
+  required: ["rootCause", "targetFiles", "approachOptions", "clarifyingQuestions", "steps", "recommendedChannel", "recommendedBump", "cannotSolveReason"],
 };
 
 const PATCH_SCHEMA = {
@@ -117,6 +197,32 @@ const PATCH_SCHEMA = {
     },
   },
   required: ["summary", "changelogEntry", "recommendedChannel", "recommendedBump", "breakingChange", "cannotSolveReason", "edits"],
+};
+
+const REVIEW_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    approved: {
+      type: Type.BOOLEAN,
+      description:
+        "True ONLY if the drafted fix completely solves the issue with zero Lua 5.1 syntax issues, nil-dereference risks, taint/combat-lockdown bugs, or unintended regressions.",
+    },
+    reviewNotes: {
+      type: Type.STRING,
+      description: "Concise technical review verdict or summary of corrections applied.",
+    },
+    recommendedChannel: {
+      type: Type.STRING,
+      description: "Calibrated release channel: 'alpha', 'beta', or 'release'.",
+    },
+    edits: {
+      type: Type.ARRAY,
+      items: PATCH_SCHEMA.properties.edits.items,
+      description:
+        "Empty array if approved=true. If approved=false, provide surgical search/replace edits against the CURRENT files (which already include the fast draft) to correct all defects.",
+    },
+  },
+  required: ["approved", "reviewNotes", "recommendedChannel", "edits"],
 };
 
 function setOutput(key, value) {
@@ -298,6 +404,7 @@ async function recoverStaleLocks(gh, { explicitIssueNumber = 0, staleThresholdMi
 async function solveIssue({
   ai,
   paidAi,
+  paidDecisionsAi = null,
   gh,
   budgetState,
   issue,
@@ -312,6 +419,10 @@ async function solveIssue({
   const paidMaxAttempts = Math.max(1, Number(process.env.SOLVER_PAID_MAX_ATTEMPTS || DEFAULT_PAID_MAX_ATTEMPTS));
   const maxHandoffs = Math.max(1, Number(process.env.SOLVER_MAX_HANDOFFS || DEFAULT_MAX_HANDOFFS));
   const paidModelId = String(process.env.GEMINI_PAID_MODEL || "gemini-4-neon").trim();
+  const paidThinkingLevel = String(process.env.GEMINI_PAID_THINKING_LEVEL || DEFAULT_PAID_THINKING_LEVEL).trim().toUpperCase();
+  const paidPlanMode = String(process.env.GEMINI_PAID_PLAN_MODE ?? String(DEFAULT_PAID_PLAN_MODE)).toLowerCase() !== "false";
+  const decisionModelId = String(process.env.GEMINI_DECISION_MODEL || DEFAULT_DECISION_MODEL).trim();
+  const freeDraftReview = String(process.env.GEMINI_FREE_DRAFT_REVIEW ?? "true").toLowerCase() !== "false";
 
   // Open or resume isolated WIP branch `ai/issue-<N>` so partial work & `.ai-wip/handoff.json` never pollute `main`
   const branchInfo = prepareIssueWipBranch(REPO_ROOT, issue.number, { baseBranch: "main" });
@@ -484,23 +595,27 @@ async function solveIssue({
   ].join("\n");
 
   let lastCannotSolveReason = "";
+  let lastDecisionChannel = "";
 
   const allowPaidForThisIssue = allowPaidEscalationForIssue(issue, {
     allowPaidOnAutoAudit: String(process.env.ALLOW_PAID_ON_AUTO_AUDIT || "").toLowerCase() === "true",
   });
-  let paidKeyUsable = Boolean(paidAi) && !isPaidModelExhausted(budgetState, paidModelId);
+  const isPaidQuotaReached = () =>
+    isPaidModelExhausted(budgetState, paidModelId) ||
+    (paidPlanMode && Boolean(paidDecisionsAi) && isPaidModelExhausted(budgetState, decisionModelId));
+  let paidKeyUsable = Boolean(paidAi) && !isPaidQuotaReached();
 
-  // Step 2 & 3: Free-tier attempts FIRST (must fail `freeMaxAttempts` times before paid Gemini 4 Neon XHIGH!)
+  // Step 2 & 3: Free-tier attempts FIRST (must fail `freeMaxAttempts` times before paid Gemini 4 Neon Plan Mode!)
   while (true) {
     // If free attempts already failed and paid key is configured but quota-exhausted today, pause cleanly on WIP branch (exit 0)
     if (
       completedFreeAttempts >= freeMaxAttempts &&
       Boolean(paidAi) &&
       allowPaidForThisIssue &&
-      isPaidModelExhausted(budgetState, paidModelId)
+      isPaidQuotaReached()
     ) {
       console.log(
-        `[Solver] Paid model ${paidModelId} quota already reached for today; preserving WIP on \`${wipBranch}\` without failing.`
+        `[Solver] Paid model quota (${paidModelId}${paidPlanMode ? ` / ${decisionModelId}` : ""}) already reached for today; preserving WIP on \`${wipBranch}\` without failing.`
       );
       return saveWipPause({
         pauseReason: "paid_quota_exhausted",
@@ -554,7 +669,9 @@ async function solveIssue({
     );
 
     const escalationContext = isPaidPhase
-      ? `ESCALATION NOTE: ${completedFreeAttempts} previous free-tier solving attempt(s) failed on this issue. You are running on ${paidModelId} with MAX reasoning depth (XHIGH). Deeply analyze the root cause, verify exact line-by-line search blocks, and produce a clean, verified fix.`
+      ? paidPlanMode && paidDecisionsAi
+        ? `ESCALATION NOTE: ${completedFreeAttempts} previous free-tier solving attempt(s) failed on this issue. You are running on ${paidModelId} in Plan Mode (${paidThinkingLevel}) paired with the ${decisionModelId} decision model. Analyze the root cause thoroughly, respect the approved architectural decisions, verify exact verbatim search blocks, and produce a clean, verified fix.`
+        : `ESCALATION NOTE: ${completedFreeAttempts} previous free-tier solving attempt(s) failed on this issue. You are running on ${paidModelId} (${paidThinkingLevel}). Deeply analyze the root cause, verify exact line-by-line search blocks, and produce a clean, verified fix.`
       : "";
 
     const resumeContext =
@@ -583,28 +700,159 @@ async function solveIssue({
       .join("\n\n");
 
     let solveRes = null;
+    let usedPaidPlanMode = false;
     try {
       if (isPaidPhase) {
-        if (nextStep.attemptNumber === 1) {
-          console.log(
-            `[Solver] Escalating issue #${issue.number} to paid ${paidModelId} (XHIGH) after ${completedFreeAttempts} failed free-tier attempt(s).`
-          );
+        if (paidPlanMode && paidDecisionsAi) {
+          usedPaidPlanMode = true;
+          if (nextStep.attemptNumber === 1) {
+            console.log(
+              `[Solver] Escalating issue #${issue.number} to paid ${paidModelId} Plan Mode (${paidThinkingLevel}) + ${decisionModelId} after ${completedFreeAttempts} failed free-tier attempt(s).`
+            );
+          }
+
+          // Stage A: Generate a structured implementation plan with candidate approaches & clarifying questions (no code patches yet)
+          const planSystem = [
+            "You are operating in PLAN MODE as the senior Lua 5.1 & Warcraft Forever 1.60.1 (Interface: 16001) architect for the Pluribus Suite.",
+            "Do NOT output raw file patches yet. Instead, produce a rigorous implementation plan for an autonomous decision model (`gemini-decision-1`) to review and decide:",
+            "1. Identify the exact technical root cause in the provided source files.",
+            "2. Propose 2-3 concrete candidate `approachOptions` with clear trade-offs and WoW taint/combat risk levels.",
+            "3. Raise 0-3 high-impact `clarifyingQuestions` (each with 2-4 concrete options) when there is a meaningful behavioral or compatibility choice.",
+            "4. Outline ordered, surgical `steps` strictly adhering to Lua 5.1 (no '//' or 'goto'), combat-lockdown guards, and never editing PluribusDB/ or ExtractedNavMesh.lua.",
+          ].join("\n");
+
+          const planTimeoutMs = Math.max(2 * 60_000, Math.floor(callTimeoutMs * 0.45));
+          const planRes = await generateWithPaidModel({
+            paidAi,
+            budgetState,
+            model: paidModelId,
+            thinkingLevel: paidThinkingLevel,
+            systemInstruction: planSystem,
+            contents: solvePrompt,
+            responseSchema: PLAN_SCHEMA,
+            timeoutMs: planTimeoutMs,
+          });
+
+          const planProposal = planRes.parsed || {};
+          if (planProposal.rootCause) {
+            lastPlanSummary = planProposal.rootCause.slice(0, 600);
+          }
+
+          if (
+            planProposal.cannotSolveReason &&
+            planProposal.cannotSolveReason.trim().length > 0 &&
+            (!planProposal.steps || planProposal.steps.length === 0) &&
+            (!planProposal.approachOptions || planProposal.approachOptions.length === 0)
+          ) {
+            solveRes = {
+              model: planRes.model,
+              tier: "paid",
+              thinkingLevel: planRes.thinkingLevel,
+              parsed: {
+                summary: planProposal.rootCause || "",
+                changelogEntry: "",
+                recommendedChannel: planProposal.recommendedChannel || "beta",
+                recommendedBump: planProposal.recommendedBump || "patch",
+                breakingChange: false,
+                cannotSolveReason: planProposal.cannotSolveReason.trim(),
+                edits: [],
+              },
+            };
+          } else {
+            // Merge any valid additional target files discovered during planning
+            const extraTargets = (planProposal.targetFiles || []).filter(
+              (p) => isAllowedEditPath(p) && fs.existsSync(path.join(REPO_ROOT, p))
+            );
+            let activeFilesContext = filesContext;
+            if (extraTargets.length > 0) {
+              const mergedTargets = [...new Set([...targetFiles, ...extraTargets])].slice(0, 8);
+              if (mergedTargets.length !== targetFiles.length) {
+                targetFiles = mergedTargets;
+                activeFilesContext = readFilesContext(targetFiles, 220_000);
+              }
+            }
+
+            // Stage B: Autonomous Decision Model Gate (`gemini-decision-1` via Decisions API v1beta)
+            const { request: decisionReq, meta: decisionMeta } = buildPlanDecisionRequest({
+              issue,
+              plan: planProposal,
+              validationFeedback,
+              model: decisionModelId,
+            });
+            const decRes = await evaluateWithDecisionModel({
+              decisionsAi: paidDecisionsAi,
+              budgetState,
+              model: decisionReq.model,
+              input: decisionReq.input,
+              questions: decisionReq.questions,
+              timeoutMs: Math.min(2 * 60_000, Math.max(30_000, callTimeoutMs - planTimeoutMs)),
+            });
+
+            const decisionOutcome = interpretPlanDecisions(decRes.response, decisionMeta);
+            console.log(
+              `[Decision Model] ${decRes.model} -> approved=${decisionOutcome.approved}, P(ready)=${decisionOutcome.planReadyProbability.toFixed(2)}, risk=${decisionOutcome.riskScore.toFixed(2)}/3, approach=${decisionOutcome.selectedApproachId || "default"}, channel=${decisionOutcome.releaseChannel || "deferred"}, resolvedQuestions=${decisionOutcome.resolvedQuestions.length}`
+            );
+
+            if (!decisionOutcome.approved) {
+              validationFeedback = `Decision model (${decRes.model}) rejected Plan Mode proposal — revise plan to resolve:\n${decisionOutcome.rejectionReason}`;
+              console.warn(`[Paid Plan Attempt ${nextStep.attemptNumber}/${paidMaxAttempts}] ${validationFeedback}`);
+              completedPaidAttempts++;
+              continue;
+            }
+
+            lastDecisionChannel = decisionOutcome.releaseChannel || "";
+
+            // Stage C: Execute the approved plan using Neon at configured thinking level (default HIGH)
+            const executePrompt = [
+              `Issue #${issue.number} [${priority.toUpperCase()}, complexity ${complexity}/5]: ${issue.title}`,
+              `Description:\n${(issue.body || "").slice(0, 4500)}`,
+              threadText ? `Comments:\n${threadText}` : "",
+              escalationContext,
+              resumeContext,
+              validationFeedback ? `PREVIOUS ATTEMPT FAILED — FIX THESE EXACT ERRORS:\n${validationFeedback}` : "",
+              `APPROVED PLAN FROM PLAN MODE:\n${JSON.stringify(planProposal, null, 2)}`,
+              decisionOutcome.executionDirective,
+              "Follow the approved approach and every resolved design decision above strictly, and emit exact verbatim search/replace edits.",
+              `Relevant Source Files:\n${activeFilesContext}`,
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+
+            const execTimeoutMs = Math.max(2 * 60_000, callTimeoutMs - planTimeoutMs);
+            solveRes = await generateWithPaidModel({
+              paidAi,
+              budgetState,
+              model: paidModelId,
+              thinkingLevel: paidThinkingLevel,
+              systemInstruction: solveSystem,
+              contents: executePrompt,
+              responseSchema: PATCH_SCHEMA,
+              timeoutMs: execTimeoutMs,
+            });
+          }
+        } else {
+          if (nextStep.attemptNumber === 1) {
+            console.log(
+              `[Solver] Escalating issue #${issue.number} to paid ${paidModelId} (${paidThinkingLevel}) after ${completedFreeAttempts} failed free-tier attempt(s).`
+            );
+          }
+          solveRes = await generateWithPaidModel({
+            paidAi,
+            budgetState,
+            model: paidModelId,
+            thinkingLevel: paidThinkingLevel,
+            systemInstruction: solveSystem,
+            contents: solvePrompt,
+            responseSchema: PATCH_SCHEMA,
+            timeoutMs: callTimeoutMs,
+          });
         }
-        solveRes = await generateWithPaidModel({
-          paidAi,
-          budgetState,
-          model: paidModelId,
-          thinkingLevel: "XHIGH",
-          systemInstruction: solveSystem,
-          contents: solvePrompt,
-          responseSchema: PATCH_SCHEMA,
-          timeoutMs: callTimeoutMs,
-        });
       } else {
+        const useFastDraft = freeDraftReview && nextStep.attemptNumber === 1;
         solveRes = await generateWithBudget({
           ai,
           budgetState,
-          task: nextStep.attemptNumber >= 2 ? "solve_retry" : "solve",
+          task: useFastDraft ? "solve_draft" : nextStep.attemptNumber >= 2 ? "solve_retry" : "solve",
           priority,
           complexity,
           attempt: nextStep.attemptNumber,
@@ -613,6 +861,7 @@ async function solveIssue({
           responseSchema: PATCH_SCHEMA,
           timeoutMs: callTimeoutMs,
         });
+        solveRes.usedFastDraft = useFastDraft;
       }
     } catch (err) {
       if (err?.code === "CALL_TIMEOUT") {
@@ -635,7 +884,7 @@ async function solveIssue({
       }
       if (err?.code === "PAID_QUOTA_EXHAUSTED") {
         console.warn(
-          `[Solver] Paid quota reached for ${paidModelId}; saving WIP checkpoint on \`${wipBranch}\` and exiting cleanly.`
+          `[Solver] Paid quota reached (${err.message}); saving WIP checkpoint on \`${wipBranch}\` and exiting cleanly.`
         );
         return saveWipPause({
           pauseReason: "paid_quota_exhausted",
@@ -649,7 +898,7 @@ async function solveIssue({
         break;
       }
       if (isPaidPhase) {
-        validationFeedback = `Paid ${paidModelId} call failed: ${err.message}`;
+        validationFeedback = `Paid ${paidModelId}${usedPaidPlanMode ? ` Plan Mode + ${decisionModelId}` : ""} call failed: ${err.message}`;
         console.warn(`[Solver] ${validationFeedback}`);
         completedPaidAttempts++;
         continue;
@@ -658,7 +907,9 @@ async function solveIssue({
     }
 
     lastModelUsed = isPaidPhase
-      ? `${solveRes.model} (${solveRes.thinkingLevel} · paid)`
+      ? usedPaidPlanMode
+        ? `${solveRes.model} (Plan Mode · ${solveRes.thinkingLevel} + ${decisionModelId} · paid)`
+        : `${solveRes.model} (${solveRes.thinkingLevel} · paid)`
       : `${solveRes.model} (${solveRes.thinkingLevel})`;
     const plan = solveRes.parsed || {};
     if (plan.summary) lastPlanSummary = plan.summary;
@@ -730,6 +981,112 @@ async function solveIssue({
       continue;
     }
 
+    let finalChangedFiles = branchChangedNow;
+    let reviewedChannel = "";
+
+    // Free-tier Fast Draft -> Stronger Model Review & Correction pass
+    // The fast model drafted the patch using cheap/abundant tokens and passed local Lua 5.1 + WoW Sim checks;
+    // now a stronger model with higher thinking reviews ONLY the compact diff + touched files to approve or fix edge cases.
+    if (!isPaidPhase && solveRes?.usedFastDraft) {
+      const draftDiff = getWipBranchDiffSummary(REPO_ROOT, "origin/main", 18_000);
+      const touchedFilesContext = readFilesContext(finalChangedFiles, 65_000);
+      const reviewSystem = [
+        "You are the senior Lua 5.1 & Warcraft Forever 1.60.1 (Interface: 16001) code reviewer for the Pluribus Suite.",
+        "A fast draft model wrote a candidate fix that already passed syntax and simulator checks.",
+        "Inspect the issue, the git diff, and the touched files carefully for subtle bugs: nil-dereference edge cases, combat-lockdown/taint hazards, Lua 5.1 incompatibilities, missed requirements, or regressions.",
+        "If the fix is solid and complete, set `approved=true` and `edits=[]` (keep reviewNotes concise).",
+        "If anything needs correction or hardening, set `approved=false` and emit exact verbatim `edits` against the CURRENT files shown below.",
+      ].join("\n");
+      const reviewPrompt = [
+        `Issue #${issue.number} [${priority.toUpperCase()}, complexity ${complexity}/5]: ${issue.title}`,
+        `Description:\n${(issue.body || "").slice(0, 3500)}`,
+        `Draft Summary: ${plan.summary || "(none)"}`,
+        draftDiff ? `Candidate Diff (already applied on WIP branch):\n\`\`\`diff\n${draftDiff}\n\`\`\`` : "",
+        `Current Touched Source Files:\n${touchedFilesContext}`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      let reviewRes = null;
+      try {
+        reviewRes = await generateWithBudget({
+          ai,
+          budgetState,
+          task: "solve_review",
+          priority,
+          complexity,
+          attempt: nextStep.attemptNumber,
+          systemInstruction: reviewSystem,
+          contents: reviewPrompt,
+          responseSchema: REVIEW_SCHEMA,
+          timeoutMs: Math.min(8 * 60_000, callTimeoutMs),
+        });
+      } catch (err) {
+        if (err?.code === "BUDGET_EXHAUSTED") {
+          console.log(
+            `[Solver] Daily free quota exhausted during code review on #${issue.number}; saving verified draft on WIP branch \`${wipBranch}\`.`
+          );
+          return saveWipPause({
+            pauseReason: "quota_exhausted",
+            nextPhase: nextStep.phase,
+            triggerImmediateContinuation: false,
+          });
+        }
+        console.warn(`[Review] Non-fatal review error (${err.message}); escalating to retry attempt.`);
+        validationFeedback = `Fast draft passed local checks, but reviewer call failed (${err.message}). Re-verify and refine the fix.`;
+        completedFreeAttempts++;
+        continue;
+      }
+
+      const review = reviewRes.parsed || {};
+      if (VALID_CHANNELS.includes(String(review.recommendedChannel || "").toLowerCase())) {
+        reviewedChannel = String(review.recommendedChannel).toLowerCase();
+      }
+
+      if (review.approved && (!review.edits || review.edits.length === 0)) {
+        lastModelUsed = `${solveRes.model} (${solveRes.thinkingLevel}) -> reviewed by ${reviewRes.model} (${reviewRes.thinkingLevel})`;
+        console.log(`[Review] Approved by ${reviewRes.model} (${reviewRes.thinkingLevel}): ${review.reviewNotes || "LGTM"}`);
+      } else if (Array.isArray(review.edits) && review.edits.length > 0) {
+        console.log(
+          `[Review] ${reviewRes.model} (${reviewRes.thinkingLevel}) requested ${review.edits.length} correction edit(s): ${review.reviewNotes || ""}`
+        );
+        const reviewPatch = applyEditsAtomically(REPO_ROOT, review.edits);
+        if (!reviewPatch.ok) {
+          validationFeedback = `Reviewer (${reviewRes.model}) correction patch failed to apply:\n- ${reviewPatch.errors.join("\n- ")}\nReview notes: ${review.reviewNotes || ""}`;
+          completedFreeAttempts++;
+          console.warn(`[Free Attempt ${completedFreeAttempts}/${freeMaxAttempts}] ${validationFeedback}`);
+          continue;
+        }
+        const reviewedFiles = [...new Set([...listWipChangedFiles(REPO_ROOT), ...reviewPatch.changedFiles])];
+        const reviewLuaCheck = validateWorkspaceFiles(REPO_ROOT, reviewedFiles);
+        if (!reviewLuaCheck.ok) {
+          reviewPatch.rollback();
+          validationFeedback = `Reviewer (${reviewRes.model}) correction failed Lua 5.1 / TOC validation:\n- ${reviewLuaCheck.errors.join("\n- ")}\nReview notes: ${review.reviewNotes || ""}`;
+          completedFreeAttempts++;
+          console.warn(`[Free Attempt ${completedFreeAttempts}/${freeMaxAttempts}] ${validationFeedback}`);
+          continue;
+        }
+        const reviewExtraErrors = runExtraToolChecks(reviewedFiles);
+        if (reviewExtraErrors.length > 0) {
+          partialEditsApplied = [...new Set([...partialEditsApplied, ...reviewPatch.changedFiles])];
+          validationFeedback = `Reviewer (${reviewRes.model}) correction failed CurseForge / WoW Simulator checks:\n- ${reviewExtraErrors.join("\n- ")}\nReview notes: ${review.reviewNotes || ""}`;
+          completedFreeAttempts++;
+          console.warn(`[Free Attempt ${completedFreeAttempts}/${freeMaxAttempts}] ${validationFeedback}`);
+          continue;
+        }
+        finalChangedFiles = reviewedFiles;
+        if (review.reviewNotes) {
+          lastPlanSummary = `${plan.summary || ""} (Reviewed: ${review.reviewNotes})`.trim().slice(0, 600);
+        }
+        lastModelUsed = `${solveRes.model} (${solveRes.thinkingLevel}) -> corrected by ${reviewRes.model} (${reviewRes.thinkingLevel})`;
+      } else {
+        validationFeedback = `Reviewer (${reviewRes.model}) rejected fast draft without edits: ${review.reviewNotes || "Please address edge cases and re-verify."}`;
+        completedFreeAttempts++;
+        console.warn(`[Free Attempt ${completedFreeAttempts}/${freeMaxAttempts}] ${validationFeedback}`);
+        continue;
+      }
+    }
+
     // All checks passed! Remove temporary `.ai-wip/` files BEFORE bumping versions and merging into `main`!
     removeWipArtifacts(REPO_ROOT);
 
@@ -741,9 +1098,9 @@ async function solveIssue({
     const channel = chooseReleaseChannel({
       labels: issue.labels,
       complexity,
-      changedFiles: branchChangedNow,
+      changedFiles: finalChangedFiles,
       isProactiveAudit: false,
-      recommendedChannel: plan.recommendedChannel,
+      recommendedChannel: lastDecisionChannel || reviewedChannel || plan.recommendedChannel,
       breakingChange: Boolean(plan.breakingChange),
       currentVersion,
       promoteChannel,
@@ -765,7 +1122,7 @@ async function solveIssue({
       wipBranch,
       summary: plan.summary || `Resolved issue #${issue.number}`,
       changelogEntry: plan.changelogEntry || `Fixed #${issue.number}: ${issue.title}`,
-      changedFiles: [...new Set([...branchChangedNow, ...versionInfo.updatedFiles])],
+      changedFiles: [...new Set([...finalChangedFiles, ...versionInfo.updatedFiles])],
       version: versionInfo,
       modelUsed: lastModelUsed,
       escalatedToPaid: isPaidPhase,
@@ -780,15 +1137,18 @@ async function solveIssue({
   await gh.addLabels(issue.number, ["status:ai-blocked"]);
   clearActiveIssueMarker();
 
+  const paidModeDesc = paidPlanMode
+    ? `Plan Mode (\`${paidThinkingLevel}\`) + \`${decisionModelId}\``
+    : `\`${paidThinkingLevel}\``;
   const paidNote = paidAi
-    ? `Escalated to paid \`${paidModelId}\` (XHIGH) for ${completedPaidAttempts} additional retry attempt(s), which also failed validation.`
-    : `No \`GEMINI_PAID_API_KEY\` secret configured — add it in GitHub Actions Secrets to automatically retry failed issues with \`${paidModelId}\` on max thinking (\`XHIGH\`).`;
+    ? `Escalated to paid \`${paidModelId}\` (${paidModeDesc}) for ${completedPaidAttempts} additional retry attempt(s), which also failed validation.`
+    : `No \`GEMINI_PAID_API_KEY\` secret configured — add it in GitHub Actions Secrets to automatically retry failed issues with \`${paidModelId}\` in ${paidModeDesc}.`;
 
   await gh.addComment(
     issue.number,
     [
       AGENT_MARKER,
-      `I attempted ${completedFreeAttempts} free-tier fix(es)${completedPaidAttempts ? ` and ${completedPaidAttempts} paid \`${paidModelId}\` (XHIGH) escalation retry(s)` : ""}, but automated Lua 5.1 / WoW Simulator / CurseForge verification did not pass:`,
+      `I attempted ${completedFreeAttempts} free-tier fix(es)${completedPaidAttempts ? ` and ${completedPaidAttempts} paid \`${paidModelId}\` (${paidModeDesc}) escalation retry(s)` : ""}, but automated Lua 5.1 / WoW Simulator / CurseForge verification did not pass:`,
       "",
       "```",
       (validationFeedback || lastCannotSolveReason || "Unknown validation failure").slice(0, 1500),
@@ -936,8 +1296,15 @@ async function main() {
       activeGh = gh;
       const ai = createGeminiClient();
       const paidAi = createPaidGeminiClient();
+      const paidDecisionsAi = paidAi ? createDecisionsClient(process.env.GEMINI_PAID_API_KEY) : null;
       if (paidAi) {
-        console.log(`[Solver] Paid escalation token detected (${process.env.GEMINI_PAID_MODEL || "gemini-4-neon"} @ XHIGH after failed free-tier attempts).`);
+        const paidPlanEnabled =
+          String(process.env.GEMINI_PAID_PLAN_MODE ?? String(DEFAULT_PAID_PLAN_MODE)).toLowerCase() !== "false";
+        const paidLvl = String(process.env.GEMINI_PAID_THINKING_LEVEL || DEFAULT_PAID_THINKING_LEVEL).trim().toUpperCase();
+        const decModel = String(process.env.GEMINI_DECISION_MODEL || DEFAULT_DECISION_MODEL).trim();
+        console.log(
+          `[Solver] Paid escalation token detected (${process.env.GEMINI_PAID_MODEL || "gemini-4-neon"} ${paidPlanEnabled ? `Plan Mode @ ${paidLvl} + ${decModel}` : `@ ${paidLvl}`} after failed free-tier attempts).`
+        );
       }
 
       // Always reclaim any stale `status:ai-in-progress` locks from prior crashed/timed-out runs
@@ -971,6 +1338,7 @@ async function main() {
         outcome = await solveIssue({
           ai,
           paidAi,
+          paidDecisionsAi,
           gh,
           budgetState,
           issue: targetIssue,

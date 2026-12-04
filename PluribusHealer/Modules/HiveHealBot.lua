@@ -622,19 +622,84 @@ local function ScanUnitHoTsAndMissingBuff(unit, checkMissingBuff)
 	return found, (not hasClassBuff)
 end
 
+local NON_SPELL_BIND_ACTIONS = {
+	target = true, ziel = true,
+	menu = true, ["menü"] = true,
+	focus = true, fokus = true,
+	assist = true, ["unterstützen"] = true,
+}
+
+local PRIMARY_RANGE_SLOTS = { "Left-Click", "Right-Click", "Shift+Left", "Middle-Click" }
+
+local function ExtractCastableSpellName(rawAction)
+	if type(rawAction) ~= "string" then return nil end
+	local s = rawAction:match("^%s*(.-)%s*$")
+	if not s or s == "" then return nil end
+	local low = s:lower()
+	if NON_SPELL_BIND_ACTIONS[low] or low:sub(1, 5) == "item:" or low:sub(1, 6) == "macro:" then
+		return nil
+	end
+	return s
+end
+
+local function GetPrimaryHealRangeSpell()
+	local cfg = PluribusHealDecursive and PluribusHealDecursive.config
+	local bindings = cfg and cfg.bindings
+	if type(bindings) == "table" then
+		for _, slotKey in ipairs(PRIMARY_RANGE_SLOTS) do
+			local spell = ExtractCastableSpellName(bindings[slotKey])
+			if spell then return spell end
+		end
+	end
+	if cfg then
+		local cleanse = ExtractCastableSpellName(cfg.cleansePrimary)
+		if cleanse then return cleanse end
+	end
+	if PluribusHealDecursive and PluribusHealDecursive.GetClassDefaults then
+		local defs = PluribusHealDecursive:GetClassDefaults()
+		if defs and type(defs.bindings) == "table" then
+			for _, slotKey in ipairs(PRIMARY_RANGE_SLOTS) do
+				local spell = ExtractCastableSpellName(defs.bindings[slotKey])
+				if spell then return spell end
+			end
+		end
+	end
+	return nil
+end
+
 local function IsUnitInHealRange(unit)
-	if unit == "player" then return true end
+	if not unit or unit == "player" then return true end
 	if UnitInRange then
 		local ok, inRange, checked = pcall(UnitInRange, unit)
 		if ok and not IsSecretVal(checked) and checked and not IsSecretVal(inRange) then
 			return inRange == true
 		end
 	end
-	if CheckInteractDistance then
+	local rangeSpell = GetPrimaryHealRangeSpell()
+	if rangeSpell then
+		if C_Spell and C_Spell.IsSpellInRange then
+			local ok, res = pcall(C_Spell.IsSpellInRange, rangeSpell, unit)
+			if ok and not IsSecretVal(res) and res ~= nil then
+				return (res == true or res == 1)
+			end
+		elseif IsSpellInRange then
+			local ok, res = pcall(IsSpellInRange, rangeSpell, unit)
+			if ok and not IsSecretVal(res) and res ~= nil then
+				return (res == 1 or res == true)
+			end
+		end
+	end
+	local inCombat = (InCombatLockdown and InCombatLockdown())
+		or (UnitAffectingCombat and UnitAffectingCombat("player"))
+	if not inCombat and CheckInteractDistance then
 		local ok, res = pcall(CheckInteractDistance, unit, 4)
 		if ok and not IsSecretVal(res) and res ~= nil then return res == true end
 	end
 	return true
+end
+
+function PluribusHealDecursive:IsUnitInHealRange(unit)
+	return IsUnitInHealRange(unit)
 end
 
 local function GetHealthGradientColor(pct)

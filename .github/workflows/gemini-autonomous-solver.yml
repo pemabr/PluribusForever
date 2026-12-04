@@ -18,7 +18,7 @@ on:
           - "beta"
           - "release"
       force_paid_neon:
-        description: "Optional: skip free-tier retries and escalate immediately to paid gemini-4-neon (XHIGH)"
+        description: "Optional: skip free-tier retries and escalate immediately to paid gemini-4-neon Plan Mode (HIGH) + gemini-decision-1"
         required: false
         type: boolean
         default: false
@@ -67,7 +67,7 @@ jobs:
             git show origin/pluribus-ai-state:budget.json > .ai-state/budget.json 2>/dev/null || true
           fi
 
-      - name: Solve highest-priority issue (free tier first, paid gemini-4-neon XHIGH retry, auto-checkpoint handoff)
+      - name: Solve highest-priority issue (free-tier fast draft + review, paid gemini-4-neon Plan Mode + gemini-decision-1 retry, auto-checkpoint handoff)
         id: solver
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -85,10 +85,14 @@ jobs:
           SOLVER_FREE_MAX_ATTEMPTS: ${{ vars.SOLVER_FREE_MAX_ATTEMPTS || '3' }}
           SOLVER_PAID_MAX_ATTEMPTS: ${{ vars.SOLVER_PAID_MAX_ATTEMPTS || '2' }}
           ALLOW_PAID_ON_AUTO_AUDIT: ${{ vars.ALLOW_PAID_ON_AUTO_AUDIT || 'false' }}
+          GEMINI_FREE_DRAFT_REVIEW: ${{ vars.GEMINI_FREE_DRAFT_REVIEW || 'true' }}
           GEMINI_LITE_MODEL: ${{ vars.GEMINI_LITE_MODEL || '' }}
           GEMINI_STD_MODEL: ${{ vars.GEMINI_STD_MODEL || '' }}
           GEMINI_DEEP_MODEL: ${{ vars.GEMINI_DEEP_MODEL || '' }}
           GEMINI_PAID_MODEL: ${{ vars.GEMINI_PAID_MODEL || 'gemini-4-neon' }}
+          GEMINI_PAID_THINKING_LEVEL: ${{ vars.GEMINI_PAID_THINKING_LEVEL || 'HIGH' }}
+          GEMINI_PAID_PLAN_MODE: ${{ vars.GEMINI_PAID_PLAN_MODE || 'true' }}
+          GEMINI_DECISION_MODEL: ${{ vars.GEMINI_DECISION_MODEL || 'gemini-decision-1' }}
           GEMINI_MODEL_TIERS_JSON: ${{ vars.GEMINI_MODEL_TIERS_JSON || '' }}
         run: node scripts/gemini-agent/solve.mjs
 

@@ -12,6 +12,122 @@ local CompatibilityMatrix = {
 	addons = {
 		"PluribusCore",
 		"PluribusDB",
+		"PluribusEconomy",
+		"PluribusGear",
+		"PluribusGuild",
+		"PluribusHealer",
+		"PluribusInventory",
+		"PluribusLoot",
+		"PluribusNavigation",
+		"PluribusRaid",
+		"PluribusTooltips",
+	},
+
+	-- Known legitimate Pluribus suite globals (addons, core services, Hive modules, DBs, SavedVariables)
+	allowedGlobals = {
+		-- Addon root tables
+		PluribusCore = true,
+		PluribusDB = true,
+		PluribusEconomy = true,
+		PluribusGear = true,
+		PluribusGuild = true,
+		PluribusHealer = true,
+		PluribusInventory = true,
+		PluribusLoot = true,
+		PluribusNavigation = true,
+		PluribusRaid = true,
+		PluribusTooltips = true,
+		-- SavedVariables & data tables
+		PluribusCoreDB = true,
+		PluribusSavedData = true,
+		PluribusDBMAbilitiesDB = true,
+		PluribusGearSimDB = true,
+		PluribusLevelingGuidesDB = true,
+		PluribusExtractedNavMesh = true,
+		PluribusWowheadCache = true,
+		PluribusAtlasLootFallbackDB = true,
+		PluribusConnoisseurFallbackDB = true,
+		PluribusDBMFallbackDB = true,
+		PluribusGRMFallbackDB = true,
+		PluribusRestockerFallbackDB = true,
+		PluribusHiveAtlasLootData = true,
+		PluribusHiveDBMData = true,
+		PluribusHiveForeverData = true,
+		-- Core services, localization & diagnostics
+		PluribusL = true,
+		PluribusUtils = true,
+		PluribusErrorLogger = true,
+		PluribusDataManager = true,
+		PluribusStorageManager = true,
+		PluribusMessaging = true,
+		PluribusEventRouter = true,
+		PluribusCommandRegistry = true,
+		PluribusCharacterManager = true,
+		PluribusDataCollector = true,
+		PluribusDataSanitizer = true,
+		PluribusQuestieDBIntegration = true,
+		PluribusPerformanceProfiler = true,
+		PluribusPerformanceOptimizer = true,
+		PluribusCompatibilityMatrix = true,
+		PluribusIntegrationTest = true,
+		PluribusOfficerDashboard = true,
+		-- Core UI & Hive infrastructure
+		PluribusUIFramework = true,
+		PluribusUIIntegration = true,
+		PluribusMainFrame = true,
+		PluribusSettingsPanel = true,
+		PluribusAddonManager = true,
+		PluribusAddonManagerWindow = true,
+		PluribusCharacterUI = true,
+		PluribusHive = true,
+		PluribusHiveNetworkDB = true,
+		PluribusHiveDataDump = true,
+		PluribusHiveCompute = true,
+		PluribusHiveMentions = true,
+		PluribusHiveUI = true,
+		PluribusHiveNativeTabs = true,
+		-- Economy, Gear, Guild, Healer, Inventory, Loot, Navigation, Raid & Tooltip modules
+		PluribusMarket = true,
+		PluribusHiveAuction = true,
+		PluribusHiveProfessions = true,
+		PluribusHiveRecipeCatalog = true,
+		PluribusHiveTax = true,
+		PluribusTreasury = true,
+		PluribusGearAdvisor = true,
+		PluribusHiveGearJudge = true,
+		PluribusLootTracker = true,
+		PluribusHiveGRM = true,
+		PluribusHiveGuildTransit = true,
+		PluribusHiveLFG = true,
+		PluribusHiveDistress = true,
+		PluribusRosterChronicle = true,
+		PluribusHealDecursive = true,
+		PluribusVitalGrid = true,
+		PluribusHiveInventory = true,
+		PluribusHiveMail = true,
+		PluribusHiveRestocker = true,
+		PluribusHiveConnoisseur = true,
+		PluribusProvisions = true,
+		PluribusQuartermaster = true,
+		PluribusHiveAtlasLoot = true,
+		PluribusCodex = true,
+		PluribusLootVault = true,
+		PluribusNavigationUI = true,
+		PluribusHiveNavigation = true,
+		PluribusHivePathfinder = true,
+		PluribusHiveTerrainMesh = true,
+		PluribusHiveDynamicRoute = true,
+		PluribusHiveForever = true,
+		PluribusWayfinder = true,
+		PluribusHiveDBM = true,
+		PluribusBossAlerts = true,
+		PluribusHiveRaidTools = true,
+		PluribusRaidCommand = true,
+		PluribusCombatMeter = true,
+		PluribusHiveCombatMeter = true,
+		PluribusHiveCooldowns = true,
+		PluribusHiveTooltips = true,
+		PluribusEntityTips = true,
 	},
 	
 	namespaceMap = {}, -- {addonName = {symbols = {name = "usage_count"}}}
@@ -21,6 +137,16 @@ local CompatibilityMatrix = {
 }
 
 _G.PluribusCompatibilityMatrix = CompatibilityMatrix
+
+local function IsWidgetObject(value)
+	return type(value) == "table" and type(value.GetObjectType) == "function"
+end
+
+function CompatibilityMatrix:RegisterNamespace(globalName)
+	if type(globalName) == "string" and globalName ~= "" then
+		self.allowedGlobals[globalName] = true
+	end
+end
 
 local function SafeIsAddOnLoaded(addonName)
 	if C_AddOns and C_AddOns.IsAddOnLoaded then
@@ -97,34 +223,33 @@ function CompatibilityMatrix:CheckNamespaceIsolation()
 	print("|cffffd700Checking namespace isolation...|r")
 	
 	local conflicts = {}
+	self.namespaceMap = {}
 	
-	-- Check for global namespace pollution
+	-- Record all known addon and suite namespace tables
 	for _, addonName in ipairs(self.addons) do
-		if _G[addonName] then
-			-- Addon is loaded and has global table
-			-- Check for conflicts with other addons
-			local addonTable = _G[addonName]
-			
-			if type(addonTable) == "table" then
-				-- Count exposed symbols
-				local symbolCount = 0
-				for key, _ in pairs(addonTable) do
-					symbolCount = symbolCount + 1
-				end
-				
-				self.namespaceMap[addonName] = {
-					symbolCount = symbolCount,
-					symbols = {},
-				}
+		self.allowedGlobals[addonName] = true
+	end
+	for globalName, isAllowed in pairs(self.allowedGlobals) do
+		if isAllowed and type(_G[globalName]) == "table" and not IsWidgetObject(_G[globalName]) then
+			local symbolCount = 0
+			for _, _ in pairs(_G[globalName]) do
+				symbolCount = symbolCount + 1
 			end
+			self.namespaceMap[globalName] = {
+				symbolCount = symbolCount,
+				symbols = {},
+			}
 		end
 	end
 	
-	-- Check for cross-pollution
+	-- Check for unrecognized Pluribus* global tables (skipping WoW UI frame widgets)
 	for globalKey, globalValue in pairs(_G) do
-		-- Look for addon-like globals that might be conflicting
-		if type(globalValue) == "table" and not self.namespaceMap[globalKey] then
-			-- This might be pollution
+		if type(globalKey) == "string"
+			and type(globalValue) == "table"
+			and not IsWidgetObject(globalValue)
+			and not self.namespaceMap[globalKey]
+			and not self.allowedGlobals[globalKey]
+		then
 			if string.match(globalKey, "^Pluribus") then
 				table.insert(conflicts, {
 					namespace = globalKey,
@@ -136,7 +261,12 @@ function CompatibilityMatrix:CheckNamespaceIsolation()
 	
 	local passed = #conflicts == 0
 	print(string.format("|cff%s%s Namespace isolation: %d potential conflicts|r",
-		passed and "00ff00[OK]" or "ffff00[!]", "", #conflicts))
+		passed and "00ff00" or "ffff00", passed and "[OK]" or "[!]", #conflicts))
+	if not passed then
+		for _, c in ipairs(conflicts) do
+			print("  - Unknown global: " .. tostring(c.namespace))
+		end
+	end
 	
 	self.testResults["namespace_isolation"] = {
 		passed = passed,

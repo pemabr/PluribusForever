@@ -533,19 +533,30 @@ test("Timeout checkpoints, stale-lock recovery, and 3-failure free-to-paid Neon 
     [10]
   );
 
-  // 5. Paid Neon request config uses gemini-4-neon + XHIGH with no deprecated params, and paid usage tracks separately from free quotas
-  const built = buildPaidNeonRequestConfig({
+  // 5. Paid Neon request config defaults to gemini-4-neon + HIGH (Plan Mode), clamps MINIMAL->LOW on Gemini 4, allows explicit XHIGH override, and uses no deprecated params
+  const builtDefault = buildPaidNeonRequestConfig({
     model: "gemini-4-neon",
-    thinkingLevel: "XHIGH",
     systemInstruction: "sys",
     responseSchema: { type: "OBJECT", properties: {} },
   });
-  assert.equal(built.modelId, "gemini-4-neon");
-  assert.equal(built.thinkingLevel, "XHIGH");
-  assert.equal(built.config.thinkingConfig.thinkingLevel, "XHIGH");
-  assert.equal(built.config.thinkingConfig.thinkingBudget, undefined);
-  assert.equal(built.config.temperature, undefined);
-  assert.equal(built.config.responseMimeType, "application/json");
+  assert.equal(builtDefault.modelId, "gemini-4-neon");
+  assert.equal(builtDefault.thinkingLevel, "HIGH");
+  assert.equal(builtDefault.config.thinkingConfig.thinkingLevel, "HIGH");
+  assert.equal(builtDefault.config.thinkingConfig.thinkingBudget, undefined);
+  assert.equal(builtDefault.config.temperature, undefined);
+  assert.equal(builtDefault.config.responseMimeType, "application/json");
+
+  const builtMinimalClamped = buildPaidNeonRequestConfig({
+    model: "gemini-4-neon",
+    thinkingLevel: "MINIMAL",
+  });
+  assert.equal(builtMinimalClamped.thinkingLevel, "LOW");
+
+  const builtXHigh = buildPaidNeonRequestConfig({
+    model: "gemini-4-neon",
+    thinkingLevel: "XHIGH",
+  });
+  assert.equal(builtXHigh.thinkingLevel, "XHIGH");
 
   const st = createEmptyBudgetState(new Date("2026-12-03T18:00:00Z"), DEFAULT_MODEL_CATALOG);
   recordPaidUsage(st, "gemini-4-neon", {
@@ -796,6 +807,194 @@ test("Continuous bug & optimization scanner enforces queue backpressure, rotatin
   // Paid exhaustion resets cleanly on next Pacific Time day
   const rolledPaid = normalizeBudgetState(stPaid, new Date("2026-12-04T10:00:00Z"), DEFAULT_MODEL_CATALOG);
   assert.equal(isPaidModelExhausted(rolledPaid, "gemini-4-neon"), false);
+});
+
+test("Paid Neon Plan Mode builds compliant gemini-decision-1 requests, interprets approval/rejection, and tracks decision usage", async () => {
+  const {
+    DEFAULT_DECISION_MODEL,
+    normalizeDecisionModelId,
+    buildPlanDecisionRequest,
+    interpretPlanDecisions,
+  } = await import("./decisions.mjs");
+  const { evaluateWithDecisionModel } = await import("./gemini-client.mjs");
+
+  assert.equal(DEFAULT_DECISION_MODEL, "gemini-decision-1");
+  assert.equal(normalizeDecisionModelId("models/gemini-decision-1"), "gemini-decision-1");
+  assert.equal(normalizeDecisionModelId("gemini-decision-1"), "gemini-decision-1");
+
+  const sampleIssue = {
+    number: 3,
+    title: "Raid marker bar triggers ADDON_ACTION_FORBIDDEN in combat",
+    body: "Clicking a marker icon calls SetRaidTarget directly and triggers Blizzard taint error.",
+    labels: [{ name: "type:bug" }, { name: "priority:high" }, { name: "addon:PluribusRaid" }],
+  };
+  const samplePlan = {
+    rootCause: "SetRaidTarget is protected in combat when invoked from a plain Button OnClick handler.",
+    targetFiles: ["PluribusRaid/Modules/HiveRaidTools.lua"],
+    approachOptions: [
+      {
+        id: "secure_macro_buttons",
+        summary: "Use SecureActionButtonTemplate with macrotext1='/tm N' and shift-macrotext1='/tm [@mouseover,exists] N'.",
+        tradeoffs: "Zero taint and works in combat.",
+        riskLevel: "low",
+      },
+      {
+        id: "block_in_combat",
+        summary: "Guard SetRaidTarget with InCombatLockdown() and disable marking in combat.",
+        tradeoffs: "Simple, but raid leaders cannot mark mid-fight.",
+        riskLevel: "medium",
+      },
+    ],
+    clarifyingQuestions: [
+      {
+        id: "mouseover_support",
+        question: "How should Shift+Left-Click behave on raid marker buttons?",
+        options: [
+          { id: "shift_mouseover", label: "Shift-click mouseover", description: "Mark @mouseover when Shift is held" },
+          { id: "target_only", label: "Target only", description: "Always mark current target only" },
+        ],
+      },
+    ],
+    steps: ["Create buttons with SecureActionButtonTemplate", "Set type='macro' and macrotext attributes"],
+    recommendedChannel: "beta",
+    recommendedBump: "patch",
+    cannotSolveReason: "",
+  };
+
+  const { request, meta } = buildPlanDecisionRequest({
+    issue: sampleIssue,
+    plan: samplePlan,
+    model: "models/gemini-decision-1",
+  });
+
+  // Strict Decisions API request shape: bare model ID, snake_case input blocks, valid keys, zero unsupported params
+  assert.equal(request.model, "gemini-decision-1");
+  assert.ok(Array.isArray(request.input) && request.input.length >= 4);
+  assert.equal(request.input[0].type, "text");
+  assert.equal(request.stream, undefined);
+  assert.equal(request.tools, undefined);
+  assert.equal(request.thinking_level, undefined);
+  for (const key of Object.keys(request.questions)) {
+    assert.match(key, /^[A-Za-z0-9_-]{1,64}$/);
+  }
+  assert.equal(request.questions.plan_ready.type, "noul");
+  assert.equal(request.questions.risk_score.type, "score");
+  assert.equal(request.questions.release_channel.type, "choice");
+  assert.equal(request.questions.selected_approach.type, "choice");
+  assert.equal(request.questions.q_1.type, "choice");
+
+  // Approved plan decision interpretation
+  const approvedRes = {
+    answers: {
+      plan_ready: { type: "noul", noul: 0.94, confidence: 0.9 },
+      risk_score: { type: "score", score: 0.8, confidence: 0.85 },
+      release_channel: { type: "choice", choice: "beta", confidence: 0.82 },
+      selected_approach: { type: "choice", choice: "secure_macro_buttons", confidence: 0.91 },
+      q_1: { type: "choice", choice: "shift_mouseover", confidence: 0.88 },
+    },
+    usage: { total_input_tokens: 420, total_output_tokens: 0, total_tokens: 420 },
+  };
+  const okOutcome = interpretPlanDecisions(approvedRes, meta);
+  assert.equal(okOutcome.approved, true);
+  assert.equal(okOutcome.selectedApproachId, "secure_macro_buttons");
+  assert.equal(okOutcome.releaseChannel, "beta");
+  assert.equal(okOutcome.resolvedQuestions.length, 1);
+  assert.equal(okOutcome.resolvedQuestions[0].selectedOption, "shift_mouseover");
+  assert.match(okOutcome.executionDirective, /secure_macro_buttons/);
+  assert.match(okOutcome.executionDirective, /shift_mouseover/);
+
+  // Rejected plan (low readiness or high risk) must block execution
+  const rejectedOutcome = interpretPlanDecisions(
+    {
+      answers: {
+        plan_ready: { type: "noul", noul: 0.35, confidence: 0.8 },
+        risk_score: { type: "score", score: 2.9, confidence: 0.85 },
+        release_channel: { type: "choice", choice: "alpha", confidence: 0.7 },
+      },
+    },
+    meta
+  );
+  assert.equal(rejectedOutcome.approved, false);
+  assert.match(rejectedOutcome.rejectionReason, /below threshold/);
+  assert.match(rejectedOutcome.rejectionReason, /above max allowed/);
+
+  // Missing answers must throw (never fabricate fallback answers)
+  assert.throws(() => interpretPlanDecisions({ prompt_feedback: { block_reason: "SAFETY" } }, meta), /returned no answers/);
+
+  // evaluateWithDecisionModel invokes decisions.create with bare model ID & records usage in paidModels
+  const now = new Date("2026-12-03T18:00:00Z");
+  const st = createEmptyBudgetState(now, DEFAULT_MODEL_CATALOG);
+  let capturedArgs = null;
+  const mockDecisionsAi = {
+    decisions: {
+      create: async (args) => {
+        capturedArgs = args;
+        return approvedRes;
+      },
+    },
+  };
+  const evalRes = await evaluateWithDecisionModel({
+    decisionsAi: mockDecisionsAi,
+    budgetState: st,
+    model: "models/gemini-decision-1",
+    input: request.input,
+    questions: request.questions,
+  });
+  assert.equal(capturedArgs.model, "gemini-decision-1");
+  assert.equal(evalRes.model, "gemini-decision-1");
+  assert.equal(st.paidModels["gemini-decision-1"].requestsToday, 1);
+  assert.equal(st.paidModels["gemini-decision-1"].totalTokensToday, 420);
+
+  // Quota error classification on Decisions API
+  const quotaDecisionsAi = {
+    decisions: {
+      create: async () => {
+        const e = new Error("429 RESOURCE_EXHAUSTED: spending cap reached");
+        e.status = 429;
+        throw e;
+      },
+    },
+  };
+  await assert.rejects(
+    () =>
+      evaluateWithDecisionModel({
+        decisionsAi: quotaDecisionsAi,
+        budgetState: st,
+        model: "gemini-decision-1",
+        input: request.input,
+        questions: request.questions,
+      }),
+    (err) => err.code === "PAID_QUOTA_EXHAUSTED"
+  );
+  assert.equal(st.paidModels["gemini-decision-1"].dailyExhausted, true);
+});
+
+test("Free-tier fast-draft and stronger-model review routes save scarce Hydrogen tokens", () => {
+  const now = new Date("2026-12-02T18:00:00Z");
+  const st = createEmptyBudgetState(now, DEFAULT_MODEL_CATALOG);
+
+  // 1. Fast draft uses high-quota Flash-Lite with MINIMAL thinking (no heavy thinking tokens)
+  const draftRoute = selectModelRoute(st, { task: "solve_draft", priority: "high", complexity: 3, attempt: 1, now });
+  assert.equal(draftRoute[0].model, "gemini-3.1-flash-lite");
+  assert.equal(draftRoute[0].thinkingLevel, THINKING_LEVELS.MINIMAL);
+  assert.equal(draftRoute[1].model, "gemini-4-hydrogen");
+  assert.equal(draftRoute[1].thinkingLevel, THINKING_LEVELS.LOW);
+
+  // 2. Standard review uses Hydrogen MEDIUM to review compact diff + touched files
+  const stdReview = selectModelRoute(st, { task: "solve_review", priority: "medium", complexity: 2, attempt: 1, now });
+  assert.equal(stdReview[0].model, "gemini-4-hydrogen");
+  assert.equal(stdReview[0].thinkingLevel, THINKING_LEVELS.MEDIUM);
+
+  // 3. Critical/complex review escalates to Hydrogen HIGH
+  const deepReview = selectModelRoute(st, { task: "solve_review", priority: "critical", complexity: 4, attempt: 1, now });
+  assert.equal(deepReview[0].model, "gemini-4-hydrogen");
+  assert.equal(deepReview[0].thinkingLevel, THINKING_LEVELS.HIGH);
+
+  // 4. When Hydrogen quota is critically low (<15%), simple draft review stays on Flash-Lite HIGH to protect last Hydrogen tokens
+  st.models["gemini-4-hydrogen"].requestsToday = 225; // 10% left
+  const scarceReview = selectModelRoute(st, { task: "solve_review", priority: "medium", complexity: 2, attempt: 1, now });
+  assert.equal(scarceReview[0].model, "gemini-3.1-flash-lite");
+  assert.equal(scarceReview[0].thinkingLevel, THINKING_LEVELS.HIGH);
 });
 
 

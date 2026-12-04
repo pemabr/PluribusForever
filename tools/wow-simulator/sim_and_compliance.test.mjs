@@ -104,3 +104,231 @@ test("CurseForge Compliance Audit detects third-party branding, missing license,
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+function runWithAddonFiles(addonFiles, luaCode) {
+  const L = lauxlib.luaL_newstate();
+  lualib.luaL_openlibs(L);
+  const envSrc = fs.readFileSync(path.resolve("tools/wow-simulator/wow_env.lua"), "utf8");
+  assert.equal(lauxlib.luaL_loadbuffer(L, to_luastring(envSrc), null, to_luastring("@wow_env.lua")), lua.LUA_OK);
+  assert.equal(lua.lua_pcall(L, 0, 0, 0), lua.LUA_OK);
+
+  for (const relPath of addonFiles) {
+    const src = fs.readFileSync(path.resolve(relPath), "utf8");
+    assert.equal(lauxlib.luaL_loadbuffer(L, to_luastring(src), null, to_luastring("@" + relPath)), lua.LUA_OK);
+    assert.equal(lua.lua_pcall(L, 0, 0, 0), lua.LUA_OK);
+  }
+
+  assert.equal(lauxlib.luaL_loadbuffer(L, to_luastring(luaCode), null, to_luastring("@regression_case.lua")), lua.LUA_OK);
+  const callSt = lua.lua_pcall(L, 0, 0, 0);
+  if (callSt !== lua.LUA_OK) {
+    const err = to_jsstring(lua.lua_tostring(L, -1));
+    lua.lua_pop(L, 1);
+    return { ok: false, error: err };
+  }
+  lua.lua_getglobal(L, to_luastring("__TEST_OUT"));
+  const out = lua.lua_isnil(L, -1) ? null : to_jsstring(lua.lua_tostring(L, -1));
+  lua.lua_pop(L, 1);
+  return { ok: true, out };
+}
+
+test("Issue #3: WoW simulator catches forbidden SetRaidTarget and in-combat CheckInteractDistance even inside pcall", () => {
+  const res = runInWowEnv(`
+    local SIM = _G.__WOW_SIM
+    pcall(SetRaidTarget, "target", 8)
+    SIM:SetCombat(true)
+    pcall(CheckInteractDistance, "raid1", 4)
+    SIM:SetCombat(false)
+    local oocOk = CheckInteractDistance("raid1", 4)
+    __TEST_OUT = tostring(#SIM.combatViolations) .. "|" .. tostring(SIM.combatViolations[1].method) .. "|" .. tostring(SIM.combatViolations[2].method) .. "|" .. tostring(oocOk)
+  `);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.out, "2|SetRaidTarget|CheckInteractDistance|true");
+});
+
+test("Issue #3: HiveRaidTools target marker and clear buttons use untainted SecureActionButtonTemplate /tm macros", () => {
+  const res = runWithAddonFiles(
+    ["PluribusCore/UI/UIFramework.lua", "PluribusRaid/Modules/HiveRaidTools.lua"],
+    `
+      local SIM = _G.__WOW_SIM
+      local bar = _G.PluribusHiveRaidTools:CreateMarkerBar()
+      assert(bar ~= nil, "marker bar should be created")
+      local b8 = _G.PluribusTargetMarkerBtn8
+      local b1 = _G.PluribusTargetMarkerBtn1
+      local clr = _G.PluribusTargetMarkerClearBtn
+      assert(b8 ~= nil and b1 ~= nil and clr ~= nil, "target marker buttons should exist")
+      assert(b8:IsProtected() == true and clr:IsProtected() == true, "buttons must use SecureActionButtonTemplate")
+      assert(b8:GetScript("OnClick") == nil and clr:GetScript("OnClick") == nil, "no unsecure OnClick handler allowed")
+      __TEST_OUT = table.concat({
+        tostring(b8:GetAttribute("type1")),
+        tostring(b8:GetAttribute("macrotext1")),
+        tostring(b8:GetAttribute("shift-type1")),
+        tostring(b8:GetAttribute("shift-macrotext1")),
+        tostring(b1:GetAttribute("macrotext1")),
+        tostring(clr:GetAttribute("type1")),
+        tostring(clr:GetAttribute("macrotext1")),
+        tostring(clr:GetAttribute("shift-macrotext1")),
+        tostring(#SIM.combatViolations),
+      }, "|")
+    `
+  );
+  assert.equal(res.ok, true, res.error);
+  assert.equal(
+    res.out,
+    "macro|/tm 8|macro|/tm [@mouseover,exists] 8|/tm 1|macro|/tm 0|/tm [@mouseover,exists] 0|0"
+  );
+});
+
+test("Issue #3: HiveHealBot IsUnitInHealRange uses primary heal spell fallback in combat and skips CheckInteractDistance", () => {
+  const res = runWithAddonFiles(
+    ["PluribusHealer/Modules/HiveHealBot.lua"],
+    `
+      local SIM = _G.__WOW_SIM
+      local H = _G.PluribusHealDecursive
+      H.config.bindings = { ["Left-Click"] = "Flash of Light" }
+
+      -- Force UnitInRange to return unchecked so fallback paths are exercised
+      _G.UnitInRange = function() return false, false end
+
+      local spellCheckResult = false
+      local lastCheckedSpell = nil
+      _G.C_Spell.IsSpellInRange = function(spell, unit)
+        lastCheckedSpell = spell
+        return spellCheckResult
+      end
+
+      SIM:SetCombat(true)
+      local rOut = H:IsUnitInHealRange("raid1")
+      spellCheckResult = true
+      local rIn = H:IsUnitInHealRange("raid1")
+      -- When spell range returns nil in combat, must assume in-range without calling CheckInteractDistance
+      spellCheckResult = nil
+      local rNilInCombat = H:IsUnitInHealRange("raid1")
+
+      -- Out of combat, CheckInteractDistance fallback is still allowed
+      SIM:SetCombat(false)
+      local oocChecked = false
+      local origInteract = _G.CheckInteractDistance
+      _G.CheckInteractDistance = function(u, d)
+        oocChecked = true
+        return false
+      end
+      local rOoc = H:IsUnitInHealRange("raid1")
+      _G.CheckInteractDistance = origInteract
+
+      __TEST_OUT = table.concat({
+        tostring(lastCheckedSpell),
+        tostring(rOut),
+        tostring(rIn),
+        tostring(rNilInCombat),
+        tostring(oocChecked),
+        tostring(rOoc),
+        tostring(#SIM.combatViolations),
+      }, "|")
+    `
+  );
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.out, "Flash of Light|false|true|true|true|false|0");
+});
+
+test("Issue #4: CharacterManager fallback account tags stay unique even with nil math.randomseed and same-second launches", () => {
+  const res = runWithAddonFiles(
+    ["PluribusCore/Core/CharacterManager.lua"],
+    `
+      _G.BNGetInfo = nil
+      _G.PluribusCoreDB = {}
+      local origSeed = math.randomseed
+      local origRand = math.random
+      local origTime = _G.time
+      local origGUID = _G.UnitGUID
+      local origName = _G.UnitName
+
+      -- Simulate WoW sandbox (no math.randomseed), constant RNG, and simultaneous same-second login
+      math.randomseed = nil
+      math.random = function() return 424242 end
+      _G.fastrandom = nil
+      _G.time = function() return 1770000000 end
+
+      _G.UnitGUID = function() return "Player-1234-00000001" end
+      _G.UnitName = function() return "Alpha" end
+      _G.PluribusCharacterManager.accountTag = nil
+      _G.PluribusCoreDB.blizzardAccountTag = nil
+      local tagA = _G.PluribusCharacterManager:GetBlizzardAccountTag()
+      local persistedA = _G.PluribusCoreDB.blizzardAccountTag
+
+      -- Second multibox account launching in the exact same second with different character
+      _G.UnitGUID = function() return "Player-1234-00000002" end
+      _G.UnitName = function() return "Beta" end
+      _G.PluribusCharacterManager.accountTag = nil
+      _G.PluribusCoreDB.blizzardAccountTag = nil
+      local tagB = _G.PluribusCharacterManager:GetBlizzardAccountTag()
+
+      -- Third generation even with identical character info still differs via sequence/clock entropy
+      _G.PluribusCharacterManager.accountTag = nil
+      _G.PluribusCoreDB.blizzardAccountTag = nil
+      local tagC = _G.PluribusCharacterManager:GetBlizzardAccountTag()
+
+      math.randomseed = origSeed
+      math.random = origRand
+      _G.time = origTime
+      _G.UnitGUID = origGUID
+      _G.UnitName = origName
+
+      local validPrefix = (tagA:match("^ACCT_") ~= nil) and (tagB:match("^ACCT_") ~= nil) and (tagC:match("^ACCT_") ~= nil)
+      __TEST_OUT = table.concat({
+        tostring(validPrefix),
+        tostring(tagA == persistedA),
+        tostring(tagA ~= tagB),
+        tostring(tagB ~= tagC),
+        tostring(tagA ~= tagC),
+      }, "|")
+    `
+  );
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.out, "true|true|true|true|true");
+});
+
+test("Issue #5: CompatibilityMatrix tracks all 11 addons, avoids false positives on suite globals/frames, and catches rogue globals", () => {
+  const res = runWithAddonFiles(
+    ["PluribusCore/CompatibilityMatrix.lua"],
+    `
+      local CM = _G.PluribusCompatibilityMatrix
+      -- Simulate representative loaded suite globals + a named WoW UI frame
+      _G.PluribusCore = {}
+      _G.PluribusNavigationUI = {}
+      _G.PluribusHiveRaidTools = {}
+      _G.PluribusCoreDB = {}
+      CreateFrame("Frame", "PluribusNamedTestFrame", UIParent)
+
+      CM:CheckNamespaceIsolation()
+      local cleanPassed = CM.testResults.namespace_isolation.passed
+      local cleanConflicts = #CM.testResults.namespace_isolation.conflicts
+
+      -- Register custom extension namespace dynamically
+      _G.PluribusCustomExt = {}
+      CM:RegisterNamespace("PluribusCustomExt")
+      CM:CheckNamespaceIsolation()
+      local extPassed = CM.testResults.namespace_isolation.passed
+
+      -- Inject genuinely unknown rogue Pluribus* global table
+      _G.PluribusRogueLeak = { bad = true }
+      CM:CheckNamespaceIsolation()
+      local roguePassed = CM.testResults.namespace_isolation.passed
+      local rogueCount = #CM.testResults.namespace_isolation.conflicts
+      local rogueName = rogueCount > 0 and CM.testResults.namespace_isolation.conflicts[1].namespace or ""
+      _G.PluribusRogueLeak = nil
+
+      __TEST_OUT = table.concat({
+        tostring(#CM.addons),
+        tostring(cleanPassed),
+        tostring(cleanConflicts),
+        tostring(extPassed),
+        tostring(roguePassed),
+        tostring(rogueCount),
+        tostring(rogueName),
+      }, "|")
+    `
+  );
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.out, "11|true|0|true|false|1|PluribusRogueLeak");
+});
+

@@ -308,6 +308,20 @@ export function runWowSimulation(repoRoot = path.resolve(__dirname, "../.."), { 
     if _G.PluribusHiveGearJudge and _G.PluribusHiveGearJudge.EvaluateItem then
       TryCall("PluribusHiveGearJudge:EvaluateItem", function() _G.PluribusHiveGearJudge:EvaluateItem(19019) end)
     end
+    if _G.PluribusHiveRaidTools and _G.PluribusHiveRaidTools.CreateMarkerBar then
+      TryCall("PluribusHiveRaidTools:CreateMarkerBar", function() _G.PluribusHiveRaidTools:CreateMarkerBar() end)
+    end
+    if _G.PluribusCompatibilityMatrix and _G.PluribusCompatibilityMatrix.CheckNamespaceIsolation then
+      TryCall("CompatibilityMatrix:CheckNamespaceIsolation", function()
+        _G.PluribusCompatibilityMatrix:CheckNamespaceIsolation()
+        local res = _G.PluribusCompatibilityMatrix.testResults and _G.PluribusCompatibilityMatrix.testResults.namespace_isolation
+        if not res or not res.passed then
+          local names = {}
+          for _, c in ipairs((res and res.conflicts) or {}) do table.insert(names, tostring(c.namespace)) end
+          SIM:RecordError("CompatibilityMatrix", "Namespace isolation reported conflicts: " .. table.concat(names, ", "))
+        end
+      end)
+    end
 
     -- Phase D: Frame-Leak & UI Overload Check (3 repeated AH + Bags + Tooltip cycles)
     SIM.activeAddon = "UIStress"
@@ -372,6 +386,14 @@ export function runWowSimulation(repoRoot = path.resolve(__dirname, "../.."), { 
         if _G.PluribusHealDecursive then
           if _G.PluribusHealDecursive.RefreshGrid then TryCall("Combat:HealDecursive:RefreshGrid", function() _G.PluribusHealDecursive:RefreshGrid() end) end
           if _G.PluribusHealDecursive.UpdateAllUnits then TryCall("Combat:HealDecursive:UpdateAllUnits", function() _G.PluribusHealDecursive:UpdateAllUnits() end) end
+          if _G.PluribusHealDecursive.UpdateAllTilesVisuals then
+            TryCall("Combat:HealDecursive:UpdateAllTilesVisuals:FallbackRange", function()
+              local origUnitInRange = _G.UnitInRange
+              _G.UnitInRange = function() return false, false end
+              _G.PluribusHealDecursive:UpdateAllTilesVisuals()
+              _G.UnitInRange = origUnitInRange
+            end)
+          end
           if _G.PluribusHealDecursive.Toggle then TryCall("Combat:HealDecursive:Toggle", function() _G.PluribusHealDecursive:Toggle() end) end
         end
         if _G.PluribusHiveConnoisseur and _G.PluribusHiveConnoisseur.RefreshBar then

@@ -3,7 +3,7 @@
 This repository includes four coordinated GitHub Actions workflows designed specifically for an **addon-only repository** (all 11 `Pluribus*` addon directories + `tools/` Python DB/NavMesh generators + `.github/` + `scripts/gemini-agent/` + `curseforge-projects.json` + `.pkgmeta`, no web server required):
 
 1. **`gemini-issue-triage.yml`** — Runs whenever an issue is opened, edited, reopened, or commented on. Uses high-quota **`gemini-3.1-flash-lite`** to classify type (`type:*`), importance (`priority:*`), complexity (`complexity:1..5`), and affected addon (`addon:Pluribus*`). If critical info is missing (such as a `/plberrors` Lua stack trace), it asks the reporter in their language and labels `status:needs-info`. As soon as the issue is actionable, it marks `status:ready-for-ai` and dispatches the solver automatically without waiting for human confirmation.
-2. **`gemini-autonomous-solver.yml`** — Solves queued issues autonomously in strict priority order (`critical` -> `high` -> `medium` -> `low`), validates every Lua 5.1 & TOC (`16001`) edit with automatic self-healing escalation on errors, **never directly alters `PluribusDB/` or `PluribusNavigation/Data/ExtractedNavMesh.lua`** (for DB/NavMesh bugs it edits ONLY the Python generator scripts in `tools/` and labels the issue `needs-local-db-rebuild`), chooses the right release channel (`alpha`, `beta`, or `release`), smart-bumps SemVer across all 11 `.toc` files AND `PluribusCore/Core/Constants.lua`, tags & pushes to `main`, and triggers CurseForge packaging. Also supports 1-click manual channel promotion (`alpha -> beta -> release`) via **Actions -> Run workflow -> `promote_channel`**.
+2. **`gemini-autonomous-solver.yml`** — Solves queued issues autonomously in strict priority order (`critical` -> `high` -> `medium` -> `low`). In the **free tier**, Attempt 1 drafts code rapidly on high-quota **`gemini-3.1-flash-lite` (`MINIMAL` thinking)**, runs zero-token Lua 5.1 / WoW 1.60.1 Simulator / CurseForge checks, and then has **`gemini-4-hydrogen` (`MEDIUM`/`HIGH` thinking)** review only the compact diff + touched files to approve or correct edge cases (conserving scarce Hydrogen tokens). If free-tier attempts fail and `GEMINI_PAID_API_KEY` is configured, it escalates to paid **`gemini-4-neon` in Plan Mode (`HIGH` thinking)** paired with **`gemini-decision-1`** (Decisions API) to autonomously approve/reject plans, pick the best implementation approach, resolve clarifying design choices, score risk, and calibrate the release channel. It **never directly alters `PluribusDB/` or `PluribusNavigation/Data/ExtractedNavMesh.lua`** (for DB/NavMesh bugs it edits ONLY the Python generator scripts in `tools/` and labels the issue `needs-local-db-rebuild`), smart-bumps SemVer across all 11 `.toc` files AND `PluribusCore/Core/Constants.lua`, tags & pushes to `main`, and triggers CurseForge packaging. Also supports 1-click manual channel promotion (`alpha -> beta -> release`) via **Actions -> Run workflow -> `promote_channel`**.
 3. **`db-update-release.yml`** — Single-branch (`main`) DB/NavMesh automation! Whenever you regenerate `PluribusDB/` or `PluribusNavigation/Data/ExtractedNavMesh.lua` locally on your PC and push to `main`, this workflow automatically validates all 11 TOCs, smart-bumps to the next `beta` pre-release, tags `main`, and triggers CurseForge upload for ONLY the updated DB/Navigation project(s). No extra branch needed!
 4. **`release-curseforge.yml`** — Packages clean per-addon ZIP archives (`PluribusCore-v….zip`, `PluribusNavigation-v….zip`, `PluribusDB-v….zip`, etc. + combined `PluribusSuite-v….zip`), generates Markdown release notes with Flash-Lite, and routes each addon ZIP to its exact CurseForge Project ID:
    - **`alpha` & `beta` pre-releases**: Upload **only the addons that actually changed** directly to their matching CurseForge projects (`alpha` / `beta`) + GitHub Pre-release automatically with zero waiting.
@@ -56,6 +56,7 @@ Go to **Settings -> Secrets and variables -> Actions -> Secrets -> New repositor
 | Secret Name | Where to Get It |
 | :--- | :--- |
 | `GEMINI_API_KEY` | Create a free API key at [Google AI Studio](https://aistudio.google.com/apikey) |
+| `GEMINI_PAID_API_KEY` | *(Optional)* Paid Google AI Studio API key used ONLY after free-tier retries fail, running `gemini-4-neon` in Plan Mode (`HIGH`) + `gemini-decision-1` |
 | `CURSEFORGE_API_TOKEN` | Create a Packaging / Upload API Token in [CurseForge Author Account Settings](https://authors.curseforge.com/#/account/api-tokens) |
 
 ### 5. Map Each Addon to Its Own CurseForge Project
@@ -74,9 +75,14 @@ Optional Repository Variables:
 | Variable Name | Example Value | Description |
 | :--- | :--- | :--- |
 | `CURSEFORGE_GAME_VERSION_IDS` | `11779` | Comma-separated CurseForge numeric gameVersion IDs (leave blank to auto-detect). |
+| `GEMINI_FREE_DRAFT_REVIEW` | `true` | Enable fast free-tier draft (`gemini-3.1-flash-lite` `MINIMAL`) followed by compact diff review/correction on `gemini-4-hydrogen` (`MEDIUM`/`HIGH`) to conserve scarce tokens. |
 | `GEMINI_LITE_MODEL` | `gemini-3.1-flash-lite` | Override Tier 1 high-quota model ID if needed. |
-| `GEMINI_STD_MODEL` | `gemini-4-hydrogen` | Override Tier 2 standard coding model ID. |
+| `GEMINI_STD_MODEL` | `gemini-4-hydrogen` | Override Tier 2 standard coding/review model ID. |
 | `GEMINI_DEEP_MODEL` | `gemini-4-hydrogen` | Override Tier 3 deep-reasoning model ID. |
+| `GEMINI_PAID_MODEL` | `gemini-4-neon` | Paid escalation model ID (used after free-tier retries fail). |
+| `GEMINI_PAID_THINKING_LEVEL` | `HIGH` | Thinking level for paid `gemini-4-neon` Plan Mode (`LOW`, `MEDIUM`, `HIGH`, or `XHIGH`). |
+| `GEMINI_PAID_PLAN_MODE` | `true` | Run paid escalation in Plan Mode (Plan -> `gemini-decision-1` gate -> Execute approved plan). |
+| `GEMINI_DECISION_MODEL` | `gemini-decision-1` | Decisions API model ID used to approve plans, pick approaches, resolve clarifying choices, and score risk. |
 | `GEMINI_MODEL_TIERS_JSON` | `{"gemini-3.1-flash-lite":{"tier":1,"rpd":1000,"rpm":15,"tpm":250000,"tpd":1500000}}` | Fine-tune daily/minute free-tier quota limits. |
 
 ### 6. Updating `PluribusDB` & NavMesh from Your PC (No Extra Branch Needed!)

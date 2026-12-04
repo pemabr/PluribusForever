@@ -8,7 +8,7 @@
  *   and exact validation/simulator error feedback).
  * - Detects stale `status:ai-in-progress` locks left behind by crashed or force-killed runners.
  * - Enforces that free-tier attempts fail `freeMaxAttempts` times (default: 3) before escalating
- *   to paid `gemini-4-neon` on `ThinkingLevel.XHIGH`.
+ *   to paid `gemini-4-neon` in Plan Mode (`HIGH`) guided by `gemini-decision-1`.
  */
 
 export const CHECKPOINT_PREFIX = "<!-- pluribus-solver-checkpoint:";
@@ -20,6 +20,8 @@ export const DEFAULT_STALE_LOCK_MIN = 90;
 export const DEFAULT_MAX_HANDOFFS = 4;
 export const DEFAULT_FREE_MAX_ATTEMPTS = 3;
 export const DEFAULT_PAID_MAX_ATTEMPTS = 2;
+export const DEFAULT_PAID_THINKING_LEVEL = "HIGH";
+export const DEFAULT_PAID_PLAN_MODE = true;
 
 export function parseSolverCheckpoint(comments = []) {
   for (let i = comments.length - 1; i >= 0; i--) {
@@ -64,7 +66,7 @@ export function formatSolverCheckpointComment(checkpoint, agentMarker = "<!-- pl
 
   const phaseLabel =
     safePayload.phase === "paid_neon"
-      ? "paid `gemini-4-neon` (XHIGH) escalation"
+      ? "paid `gemini-4-neon` Plan Mode (`HIGH` + `gemini-decision-1`) escalation"
       : `free-tier attempt ${safePayload.completedFreeAttempts + 1}`;
 
   return [
@@ -96,7 +98,7 @@ export function getTimeBudgetStatus({
 /**
  * Decides the next solving step given completed attempts and whether a paid key is available.
  * Enforces that free-tier attempts MUST fail `freeMaxAttempts` times (default 3) before
- * `gemini-4-neon` (XHIGH) is invoked (unless `forcePaidNeon` was explicitly requested via dispatch).
+ * `gemini-4-neon` Plan Mode (`HIGH` + `gemini-decision-1`) is invoked (unless `forcePaidNeon` was explicitly requested via dispatch).
  */
 export function decideNextSolvePhase({
   completedFreeAttempts = 0,
@@ -202,22 +204,26 @@ export function findStaleInProgressIssues(
 }
 
 /**
- * Pure request-config builder for paid escalation calls (defaults to `gemini-4-neon` on `XHIGH`).
- * Enforces Gemini 4 API constraints (no deprecated sampling params, no thinkingBudget, XHIGH only on neon/hydrogen).
+ * Pure request-config builder for paid escalation calls (defaults to `gemini-4-neon` on `HIGH` for Plan Mode).
+ * Enforces Gemini 4 API constraints (no deprecated sampling params, no thinkingBudget, no MINIMAL on Gemini 4).
  */
 export function buildPaidNeonRequestConfig({
   model = "gemini-4-neon",
-  thinkingLevel = "XHIGH",
+  thinkingLevel = DEFAULT_PAID_THINKING_LEVEL,
   systemInstruction = "",
   responseSchema = null,
 } = {}) {
   const modelId = String(model || "gemini-4-neon").trim();
   const supportsXHigh = modelId === "gemini-4-neon" || modelId === "gemini-4-hydrogen";
-  const normalizedLevel = supportsXHigh
-    ? thinkingLevel || "XHIGH"
-    : thinkingLevel === "XHIGH"
-    ? "HIGH"
-    : thinkingLevel || "HIGH";
+  const isGemini4 = modelId.startsWith("gemini-4-");
+  const requested = String(thinkingLevel || DEFAULT_PAID_THINKING_LEVEL).trim().toUpperCase();
+  let normalizedLevel = requested || DEFAULT_PAID_THINKING_LEVEL;
+  if (isGemini4 && normalizedLevel === "MINIMAL") {
+    normalizedLevel = "LOW";
+  }
+  if (!supportsXHigh && normalizedLevel === "XHIGH") {
+    normalizedLevel = "HIGH";
+  }
 
   const config = {
     systemInstruction,
