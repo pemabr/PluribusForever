@@ -1243,6 +1243,55 @@ test("Transient 503 UNAVAILABLE / high-demand classifier catches live Gemini dem
   assert.equal(isTransientUnavailableError({ status: 400, message: "INVALID_ARGUMENT" }), false);
 });
 
+test("Patcher handles empty no-op edits, safe full-content fallback, append mode, and actionable empty-search errors", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pluribus-patch-empty-"));
+  fs.mkdirSync(path.join(tmp, "PluribusCore", "Core"), { recursive: true });
+  const targetRel = "PluribusCore/Core/CharacterManager.lua";
+  const targetAbs = path.join(tmp, targetRel);
+  const original = "-- CharacterManager\n" + "local pad = 1\n".repeat(30) + "local tag = 'old'\nreturn tag\n";
+  fs.writeFileSync(targetAbs, original, "utf8");
+
+  // 1. Valid Edit #1 + empty no-op placeholder Edit #2 succeeds cleanly instead of failing the whole patch
+  const noopRes = applyEditsAtomically(tmp, [
+    { path: targetRel, mode: "replace", search: "local tag = 'old'", replace: "local tag = 'new'" },
+    { path: targetRel, mode: "replace", search: "", replace: "" },
+  ]);
+  assert.equal(noopRes.ok, true);
+  assert.deepEqual(noopRes.changedFiles, [targetRel]);
+  assert.match(fs.readFileSync(targetAbs, "utf8"), /local tag = 'new'/);
+
+  // 2. All-empty no-op edits still fail cleanly
+  const allNoopRes = applyEditsAtomically(tmp, [{ path: targetRel, mode: "replace", search: "", replace: "" }]);
+  assert.equal(allNoopRes.ok, false);
+  assert.match(allNoopRes.errors[0], /No effective edits/);
+
+  // 3. Empty search with non-empty replace rolls back atomically and gives actionable anchor guidance
+  const emptySearchRes = applyEditsAtomically(tmp, [
+    { path: targetRel, mode: "replace", search: "local tag = 'new'", replace: "local tag = 'temp'" },
+    { path: targetRel, mode: "replace", search: "", replace: "local extra = true" },
+  ]);
+  assert.equal(emptySearchRes.ok, false);
+  assert.match(emptySearchRes.errors[0], /search block is empty/);
+  assert.match(emptySearchRes.errors[0], /copy 2-5 existing verbatim lines/);
+  assert.match(fs.readFileSync(targetAbs, "utf8"), /local tag = 'new'/);
+
+  // 4. Empty search with suspiciously short `content` on a large file is rejected (prevents accidental truncation)
+  const shortContentRes = applyEditsAtomically(tmp, [
+    { path: targetRel, mode: "replace", search: "", replace: "", content: "local short = 1\n" },
+  ]);
+  assert.equal(shortContentRes.ok, false);
+  assert.match(shortContentRes.errors[0], /partial snippet/);
+
+  // 5. Append mode cleanly appends code to EOF
+  const appendRes = applyEditsAtomically(tmp, [
+    { path: targetRel, mode: "append", replace: "local appended = true" },
+  ]);
+  assert.equal(appendRes.ok, true);
+  assert.match(fs.readFileSync(targetAbs, "utf8"), /local appended = true/);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 
 
 

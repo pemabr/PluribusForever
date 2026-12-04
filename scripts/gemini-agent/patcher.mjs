@@ -129,28 +129,73 @@ export function applyEditsAtomically(repoRoot, edits = []) {
         break;
       }
 
-      const mode = edit.mode === "create" ? "create" : "replace";
+      const rawMode = String(edit?.mode || "replace").trim().toLowerCase();
+      const rawSearch = String(edit?.search ?? edit?.oldText ?? edit?.find ?? "");
+      const rawReplace = String(edit?.replace ?? edit?.newText ?? edit?.replacement ?? "");
+      const rawContent = typeof edit?.content === "string" ? edit.content : "";
 
-      if (mode === "create") {
-        if (typeof edit.content !== "string" || edit.content.trim().length === 0) {
-          errors.push(`Edit #${idx + 1} (${rel}): create mode requires non-empty content.`);
+      // Skip pure no-op placeholder edits (e.g., model listed an untouched file with empty search/replace/content)
+      if (rawMode === "replace" && !rawSearch.trim() && !rawReplace.trim() && !rawContent.trim()) {
+        continue;
+      }
+
+      const isExplicitCreateOrOverwrite =
+        rawMode === "create" || rawMode === "overwrite" || rawMode === "write";
+      const isImplicitFullContent =
+        rawMode === "replace" && !rawSearch.trim() && !rawReplace.trim() && rawContent.trim().length > 0;
+
+      if (isExplicitCreateOrOverwrite || isImplicitFullContent) {
+        if (rawContent.trim().length === 0) {
+          errors.push(`Edit #${idx + 1} (${rel}): ${rawMode} mode requires non-empty content.`);
+          break;
+        }
+        const exists = fs.existsSync(full);
+        const existingContent = exists ? fs.readFileSync(full, "utf8") : null;
+        // Guard against a model accidentally overwriting a large existing file with a short snippet when mode was 'replace'
+        if (
+          isImplicitFullContent &&
+          existingContent !== null &&
+          existingContent.length > 200 &&
+          rawContent.length < Math.floor(existingContent.length * 0.4)
+        ) {
+          errors.push(
+            `Edit #${idx + 1} (${rel}): search block is empty and 'content' looks like a partial snippet rather than the full file. In 'replace' mode, copy 2-5 existing verbatim lines into 'search' as an anchor and put the updated lines in 'replace'.`
+          );
           break;
         }
         if (!backups.has(full)) {
-          backups.set(full, fs.existsSync(full) ? fs.readFileSync(full, "utf8") : null);
+          backups.set(full, existingContent);
         }
         fs.mkdirSync(path.dirname(full), { recursive: true });
-        fs.writeFileSync(full, edit.content, "utf8");
+        fs.writeFileSync(full, rawContent, "utf8");
+        changedRelSet.add(rel);
+      } else if (rawMode === "append") {
+        if (!fs.existsSync(full)) {
+          errors.push(`Edit #${idx + 1} (${rel}): target file does not exist.`);
+          break;
+        }
+        const toAppend = rawReplace || rawContent;
+        if (!toAppend.trim()) {
+          continue;
+        }
+        const current = fs.readFileSync(full, "utf8");
+        if (!backups.has(full)) {
+          backups.set(full, current);
+        }
+        const sep = current.endsWith("\n") ? "\n" : "\n\n";
+        fs.writeFileSync(full, current + sep + toAppend + (toAppend.endsWith("\n") ? "" : "\n"), "utf8");
         changedRelSet.add(rel);
       } else {
         if (!fs.existsSync(full)) {
           errors.push(`Edit #${idx + 1} (${rel}): target file does not exist.`);
           break;
         }
-        const search = String(edit.search ?? "");
-        const replacement = String(edit.replace ?? "");
-        if (!search) {
-          errors.push(`Edit #${idx + 1} (${rel}): search block is empty.`);
+        const search = rawSearch;
+        const replacement = rawReplace;
+        if (!search.trim()) {
+          errors.push(
+            `Edit #${idx + 1} (${rel}): search block is empty. In 'replace' mode, copy 2-5 existing verbatim lines from ${rel} into 'search' as an anchor and include those anchor lines plus your new code in 'replace' (or omit untouched files from 'edits').`
+          );
           break;
         }
         const current = fs.readFileSync(full, "utf8");
@@ -181,6 +226,10 @@ export function applyEditsAtomically(repoRoot, edits = []) {
         fs.writeFileSync(full, updated, "utf8");
         changedRelSet.add(rel);
       }
+    }
+
+    if (errors.length === 0 && changedRelSet.size === 0) {
+      errors.push("No effective edits provided by model (all edit entries were empty).");
     }
   } catch (err) {
     errors.push(`Unexpected patcher error: ${err.message}`);
