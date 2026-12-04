@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-04T19:11:51.042Z",
+  "updatedAt": "2026-12-04T19:16:15.155Z",
   "lessons": [
     {
       "id": "inv-lua51",
@@ -80,13 +80,33 @@
       "solutionPattern": "Fix DB/NavMesh generation bugs in tools/*.py or handle compatibility in the runtime consumer addon.",
       "issueNumber": 0,
       "updatedAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "issue-5",
+      "kind": "solved_fix",
+      "addons": [
+        "PluribusCore"
+      ],
+      "files": [
+        "PluribusCore/CompatibilityMatrix.lua"
+      ],
+      "symbols": [
+        "CompatibilityMatrix:CheckNamespaceIsolation",
+        "PluribusCore",
+        "WidgetMT:Insert"
+      ],
+      "summary": "Harden CompatibilityMatrix namespace isolation by building a per-check effective allowlist from allowedGlobals, addons, PLURIBUS_FEATURES, PluribusAddonManager.addons, and loaded WoW addons, guarding widget/table inspect",
+      "rootCause": "Harden CompatibilityMatrix namespace isolation by building a per-check effective allowlist from allowedGlobals, addons, PLURIBUS_FEATURES, PluribusAddonManager.addons, and loaded WoW addons, guarding widget/table inspect",
+      "solutionPattern": "Harden CompatibilityMatrix namespace isolation by building a per-check effective allowlist from allowedGlobals, addons, PLURIBUS_FEATURES, PluribusAddonManager.addons, and loaded WoW addons, guarding widget/table inspect",
+      "issueNumber": 5,
+      "updatedAt": "2026-12-04T19:16:12.019Z"
     }
   ],
   "auditedFiles": {},
   "stats": {
-    "totalTokensSavedEstimate": 158586,
-    "fileLocateCallsSkipped": 1,
+    "totalTokensSavedEstimate": 210525,
+    "fileLocateCallsSkipped": 2,
     "unchangedFilesSkipped": 0,
-    "lessonsRecorded": 0
+    "lessonsRecorded": 1
   }
 }
