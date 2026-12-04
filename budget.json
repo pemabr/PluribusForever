@@ -1,35 +1,45 @@
 {
   "version": 1,
   "pacificDay": "2026-12-03",
-  "updatedAt": "2026-12-03T23:29:45.042Z",
+  "updatedAt": "2026-12-04T00:01:04.592Z",
   "models": {
     "gemini-3.1-flash-lite": {
-      "requestsToday": 9,
-      "promptTokensToday": 83222,
-      "outputTokensToday": 126820,
-      "thoughtTokensToday": 5855,
-      "totalTokensToday": 215897,
-      "recentCalls": [],
+      "requestsToday": 13,
+      "promptTokensToday": 208589,
+      "outputTokensToday": 199965,
+      "thoughtTokensToday": 30432,
+      "totalTokensToday": 438986,
+      "recentCalls": [
+        {
+          "ts": 1796342460727,
+          "tokens": 59561
+        }
+      ],
       "cooldownUntil": 0,
       "dailyExhausted": false,
       "observedDailyCap": null,
       "lastError": null
     },
     "gemini-4-hydrogen": {
-      "requestsToday": 1,
-      "promptTokensToday": 18113,
-      "outputTokensToday": 221,
-      "thoughtTokensToday": 1390,
-      "totalTokensToday": 19724,
-      "recentCalls": [],
+      "requestsToday": 2,
+      "promptTokensToday": 59326,
+      "outputTokensToday": 1298,
+      "thoughtTokensToday": 8712,
+      "totalTokensToday": 69336,
+      "recentCalls": [
+        {
+          "ts": 1796341270593,
+          "tokens": 49612
+        }
+      ],
       "cooldownUntil": 0,
-      "dailyExhausted": false,
-      "observedDailyCap": null,
-      "lastError": null
+      "dailyExhausted": true,
+      "observedDailyCap": 2,
+      "lastError": "{\"error\":{\"code\":429,\"message\":\"You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: "
     }
   },
   "history": [],
-  "runsToday": 8,
+  "runsToday": 9,
   "solvedIssuesToday": 0,
   "proactiveRunsToday": 0
 }
