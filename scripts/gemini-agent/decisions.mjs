@@ -266,6 +266,7 @@ export function interpretPlanDecisions(
   }
 
   const approved = planReadyProbability >= approveThreshold && riskScore <= maxRiskScore;
+  const needsCaution = !approved;
   const rejectionReasons = [];
   if (planReadyProbability < approveThreshold) {
     rejectionReasons.push(
@@ -278,10 +279,24 @@ export function interpretPlanDecisions(
     );
   }
 
+  // Advisory gate: never block paid execution; instead demote release channel to conservative 'alpha'
+  // and instruct gemini-4-neon to harden nil-guards, combat-lockdown checks, and exact search hunks.
+  if (needsCaution) {
+    releaseChannel = "alpha";
+  }
+
   const directiveLines = [
-    `DECISION MODEL (${DEFAULT_DECISION_MODEL}) APPROVED DECISIONS:`,
+    approved
+      ? `DECISION MODEL (${DEFAULT_DECISION_MODEL}) APPROVED DECISIONS:`
+      : `DECISION MODEL (${DEFAULT_DECISION_MODEL}) ADVISORY DIRECTIVE (PROCEED WITH EXTRA SAFETY HARDENING):`,
     `- Plan readiness: P(ready)=${planReadyProbability.toFixed(2)} (confidence=${planReadyConfidence.toFixed(2)}) · Risk score=${riskScore.toFixed(2)}/${PLAN_RISK_RUBRIC.length - 1}`,
   ];
+  if (needsCaution) {
+    directiveLines.push(
+      `- Advisory concerns to address while executing: ${rejectionReasons.join(" ")}`,
+      `- Hardening requirement: double-check root cause, keep edits minimal and strictly Lua 5.1 + InCombatLockdown()-safe, and verify exact verbatim search blocks.`
+    );
+  }
   if (selectedApproachId) {
     directiveLines.push(
       `- Selected approach: \`${selectedApproachId}\` (confidence=${selectedApproachConfidence.toFixed(2)}) — ${selectedApproach?.summary || ""}`
@@ -289,7 +304,7 @@ export function interpretPlanDecisions(
   }
   if (releaseChannel) {
     directiveLines.push(
-      `- Approved release channel: \`${releaseChannel}\` (confidence=${releaseChannelConfidence.toFixed(2)})`
+      `- Recommended release channel: \`${releaseChannel}\` (confidence=${releaseChannelConfidence.toFixed(2)})`
     );
   }
   if (resolvedQuestions.length > 0) {
@@ -303,6 +318,8 @@ export function interpretPlanDecisions(
 
   return {
     approved,
+    shouldExecute: true,
+    needsCaution,
     rejectionReason: rejectionReasons.join(" "),
     planReadyProbability,
     planReadyConfidence,

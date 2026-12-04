@@ -899,6 +899,8 @@ test("Paid Neon Plan Mode builds compliant gemini-decision-1 requests, interpret
   };
   const okOutcome = interpretPlanDecisions(approvedRes, meta);
   assert.equal(okOutcome.approved, true);
+  assert.equal(okOutcome.shouldExecute, true);
+  assert.equal(okOutcome.needsCaution, false);
   assert.equal(okOutcome.selectedApproachId, "secure_macro_buttons");
   assert.equal(okOutcome.releaseChannel, "beta");
   assert.equal(okOutcome.resolvedQuestions.length, 1);
@@ -906,20 +908,26 @@ test("Paid Neon Plan Mode builds compliant gemini-decision-1 requests, interpret
   assert.match(okOutcome.executionDirective, /secure_macro_buttons/);
   assert.match(okOutcome.executionDirective, /shift_mouseover/);
 
-  // Rejected plan (low readiness or high risk) must block execution
-  const rejectedOutcome = interpretPlanDecisions(
+  // Low readiness or high risk must NEVER block paid Neon execution — stay advisory, demote to alpha, and add hardening guidance
+  const cautiousOutcome = interpretPlanDecisions(
     {
       answers: {
         plan_ready: { type: "noul", noul: 0.35, confidence: 0.8 },
         risk_score: { type: "score", score: 2.9, confidence: 0.85 },
-        release_channel: { type: "choice", choice: "alpha", confidence: 0.7 },
+        release_channel: { type: "choice", choice: "release", confidence: 0.9 },
+        selected_approach: { type: "choice", choice: "secure_macro_buttons", confidence: 0.85 },
       },
     },
     meta
   );
-  assert.equal(rejectedOutcome.approved, false);
-  assert.match(rejectedOutcome.rejectionReason, /below threshold/);
-  assert.match(rejectedOutcome.rejectionReason, /above max allowed/);
+  assert.equal(cautiousOutcome.approved, false);
+  assert.equal(cautiousOutcome.shouldExecute, true);
+  assert.equal(cautiousOutcome.needsCaution, true);
+  assert.equal(cautiousOutcome.releaseChannel, "alpha");
+  assert.match(cautiousOutcome.rejectionReason, /below threshold/);
+  assert.match(cautiousOutcome.rejectionReason, /above max allowed/);
+  assert.match(cautiousOutcome.executionDirective, /PROCEED WITH EXTRA SAFETY HARDENING/);
+  assert.match(cautiousOutcome.executionDirective, /secure_macro_buttons/);
 
   // Missing answers must throw (never fabricate fallback answers)
   assert.throws(() => interpretPlanDecisions({ prompt_feedback: { block_reason: "SAFETY" } }, meta), /returned no answers/);

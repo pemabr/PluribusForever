@@ -691,9 +691,7 @@ async function solveIssue({
   const allowPaidForThisIssue = allowPaidEscalationForIssue(issue, {
     allowPaidOnAutoAudit: String(process.env.ALLOW_PAID_ON_AUTO_AUDIT || "").toLowerCase() === "true",
   });
-  const isPaidQuotaReached = () =>
-    isPaidModelExhausted(budgetState, paidModelId) ||
-    (paidPlanMode && Boolean(paidDecisionsAi) && isPaidModelExhausted(budgetState, decisionModelId));
+  const isPaidQuotaReached = () => isPaidModelExhausted(budgetState, paidModelId);
   let paidKeyUsable = Boolean(paidAi) && !isPaidQuotaReached();
 
   // Step 2 & 3: Free-tier attempts FIRST (must fail `freeMaxAttempts` times before paid Gemini 4 Neon Plan Mode!)
@@ -706,7 +704,7 @@ async function solveIssue({
       isPaidQuotaReached()
     ) {
       console.log(
-        `[Solver] Paid model quota (${paidModelId}${paidPlanMode ? ` / ${decisionModelId}` : ""}) already reached for today; preserving WIP on \`${wipBranch}\` without failing.`
+        `[Solver] Paid model quota (${paidModelId}) already reached for today; preserving WIP on \`${wipBranch}\` without failing.`
       );
       return saveWipPause({
         pauseReason: "paid_quota_exhausted",
@@ -858,8 +856,7 @@ async function solveIssue({
           if (
             planProposal.cannotSolveReason &&
             planProposal.cannotSolveReason.trim().length > 0 &&
-            (!planProposal.steps || planProposal.steps.length === 0) &&
-            (!planProposal.approachOptions || planProposal.approachOptions.length === 0)
+            (!planProposal.steps || planProposal.steps.length === 0)
           ) {
             solveRes = {
               model: planRes.model,
@@ -896,37 +893,52 @@ async function solveIssue({
               }
             }
 
-            // Stage B: Autonomous Decision Model Gate (`gemini-decision-1` via Decisions API v1beta)
-            const { request: decisionReq, meta: decisionMeta } = buildPlanDecisionRequest({
-              issue,
-              plan: planProposal,
-              validationFeedback,
-              model: decisionModelId,
-            });
-            const decRes = await evaluateWithDecisionModel({
-              decisionsAi: paidDecisionsAi,
-              budgetState,
-              model: decisionReq.model,
-              input: decisionReq.input,
-              questions: decisionReq.questions,
-              timeoutMs: Math.min(2 * 60_000, Math.max(30_000, callTimeoutMs - planTimeoutMs)),
-            });
+            // Stage B: Advisory Decision Model (`gemini-decision-1` via Decisions API v1beta)
+            // Selects best approach, resolves design questions, scores risk, and calibrates channel.
+            // NEVER vetoes paid execution or marks the issue ai-blocked — deterministic Lua/WoW checks verify the patch.
+            let decisionDirective = "";
+            if (!isPaidModelExhausted(budgetState, decisionModelId)) {
+              try {
+                const { request: decisionReq, meta: decisionMeta } = buildPlanDecisionRequest({
+                  issue,
+                  plan: planProposal,
+                  validationFeedback,
+                  model: decisionModelId,
+                });
+                const decRes = await evaluateWithDecisionModel({
+                  decisionsAi: paidDecisionsAi,
+                  budgetState,
+                  model: decisionReq.model,
+                  input: decisionReq.input,
+                  questions: decisionReq.questions,
+                  timeoutMs: Math.min(2 * 60_000, Math.max(30_000, callTimeoutMs - planTimeoutMs)),
+                });
 
-            const decisionOutcome = interpretPlanDecisions(decRes.response, decisionMeta);
-            console.log(
-              `[Decision Model] ${decRes.model} -> approved=${decisionOutcome.approved}, P(ready)=${decisionOutcome.planReadyProbability.toFixed(2)}, risk=${decisionOutcome.riskScore.toFixed(2)}/3, approach=${decisionOutcome.selectedApproachId || "default"}, channel=${decisionOutcome.releaseChannel || "deferred"}, resolvedQuestions=${decisionOutcome.resolvedQuestions.length}`
-            );
+                const decisionOutcome = interpretPlanDecisions(decRes.response, decisionMeta);
+                console.log(
+                  `[Decision Model] ${decRes.model} -> approved=${decisionOutcome.approved}, needsCaution=${decisionOutcome.needsCaution}, P(ready)=${decisionOutcome.planReadyProbability.toFixed(2)}, risk=${decisionOutcome.riskScore.toFixed(2)}/3, approach=${decisionOutcome.selectedApproachId || "default"}, channel=${decisionOutcome.releaseChannel || "deferred"}, resolvedQuestions=${decisionOutcome.resolvedQuestions.length}`
+                );
 
-            if (!decisionOutcome.approved) {
-              validationFeedback = `Decision model (${decRes.model}) rejected Plan Mode proposal — revise plan to resolve:\n${decisionOutcome.rejectionReason}`;
-              console.warn(`[Paid Plan Attempt ${nextStep.attemptNumber}/${paidMaxAttempts}] ${validationFeedback}`);
-              completedPaidAttempts++;
-              continue;
+                if (decisionOutcome.needsCaution) {
+                  console.warn(
+                    `[Decision Model] Advisory concerns noted (${decisionOutcome.rejectionReason}); proceeding to paid ${paidModelId} execution with extra safety hardening & conservative alpha channel.`
+                  );
+                }
+
+                lastDecisionChannel = decisionOutcome.releaseChannel || "";
+                decisionDirective = decisionOutcome.executionDirective || "";
+              } catch (decErr) {
+                console.warn(
+                  `[Decision Model] ${decisionModelId} unavailable (${String(decErr?.message || decErr).slice(0, 200)}); proceeding directly to paid ${paidModelId} execution with Plan Mode blueprint.`
+                );
+              }
+            } else {
+              console.warn(
+                `[Decision Model] ${decisionModelId} daily quota exhausted; proceeding directly to paid ${paidModelId} execution with Plan Mode blueprint.`
+              );
             }
 
-            lastDecisionChannel = decisionOutcome.releaseChannel || "";
-
-            // Stage C: Execute the approved plan using Neon at configured thinking level (default HIGH)
+            // Stage C: Always execute the plan using paid Neon at configured thinking level (default HIGH)
             const executePrompt = [
               `Issue #${issue.number} [${priority.toUpperCase()}, complexity ${complexity}/5]: ${issue.title}`,
               `Description:\n${(issue.body || "").slice(0, 4500)}`,
@@ -935,9 +947,9 @@ async function solveIssue({
               escalationContext,
               resumeContext,
               validationFeedback ? `PREVIOUS ATTEMPT FAILED — FIX THESE EXACT ERRORS:\n${validationFeedback}` : "",
-              `APPROVED PLAN FROM PLAN MODE:\n${JSON.stringify(planProposal, null, 2)}`,
-              decisionOutcome.executionDirective,
-              "Follow the approved approach and every resolved design decision above strictly, and emit exact verbatim search/replace edits.",
+              `PLAN MODE BLUEPRINT:\n${JSON.stringify(planProposal, null, 2)}`,
+              decisionDirective,
+              "Follow the selected approach, resolved design decisions, and any safety hardening notes above strictly, and emit exact verbatim search/replace edits.",
               `Relevant Source Files:\n${activeFilesContext}`,
             ]
               .filter(Boolean)
