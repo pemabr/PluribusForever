@@ -1491,6 +1491,19 @@ test("Patcher replace_lines applies multi-hunk edits bottom-up, strips accidenta
   assert.equal(bookendRes.ok, true, `Expected bookend match to succeed: ${bookendRes.errors.join("; ")}`);
   assert.match(fs.readFileSync(abs, "utf8"), /namespaceMap = \{ rescued = true \},/);
 
+  // 4. Single-line replace_lines without endLine, pure 0-line insert (endLine = startLine - 1),
+  //    replace_lines fallback to `search` when startLine/endLine omitted, and empty replace_lines no-op skip
+  const flexLineRes = applyEditsAtomically(tmp, [
+    { path: rel, mode: "replace_lines", startLine: 1, replace: "-- line 1 updated" },
+    { path: rel, mode: "replace_lines", startLine: 2, endLine: 1, replace: "-- inserted before line 2" },
+    { path: rel, mode: "replace_lines", search: "return CompatibilityMatrix", replace: "return CompatibilityMatrix -- ok" },
+    { path: rel, mode: "replace_lines", search: "", replace: "" },
+  ]);
+  assert.equal(flexLineRes.ok, true, `Expected flexible replace_lines to succeed: ${flexLineRes.errors.join("; ")}`);
+  const finalTxt = fs.readFileSync(abs, "utf8");
+  assert.match(finalTxt, /^-- line 1 updated\n-- inserted before line 2\nlocal CompatibilityMatrix = \{/);
+  assert.match(finalTxt, /return CompatibilityMatrix -- ok/);
+
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 

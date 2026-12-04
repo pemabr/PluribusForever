@@ -202,26 +202,38 @@ function buildSearchMismatchHint(content, search) {
   return " (Hint: use mode='replace_lines' with exact startLine/endLine from the numbered source.)";
 }
 
+function parseLineNumber(raw) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw >= 0 ? raw : null;
+  }
+  const cleaned = String(raw).trim().replace(/^[lL]/, "");
+  if (!/^\d+$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
 function applyLineRangeReplacement(current, startLine, endLine, replacement, rel, editNum) {
   const hadCRLF = current.includes("\r\n");
   const hadTrailingNewline = current.endsWith("\n");
   const normalized = current.replace(/\r\n/g, "\n");
   const fileLines = hadTrailingNewline ? normalized.slice(0, -1).split("\n") : normalized.split("\n");
 
-  if (!Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine < 1 || endLine < startLine) {
+  const isPureInsert = Number.isInteger(startLine) && Number.isInteger(endLine) && startLine >= 1 && endLine === startLine - 1;
+  if (!Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine < 1 || (!isPureInsert && endLine < startLine)) {
     return {
       ok: false,
-      error: `Edit #${editNum} (${rel}): replace_lines requires valid 1-based integers startLine <= endLine (got ${startLine}..${endLine}).`,
+      error: `Edit #${editNum} (${rel}): replace_lines requires valid 1-based integers startLine <= endLine (got startLine=${startLine}, endLine=${endLine}).`,
     };
   }
-  if (endLine > fileLines.length) {
+  if ((isPureInsert && startLine > fileLines.length + 1) || (!isPureInsert && endLine > fileLines.length)) {
     return {
       ok: false,
-      error: `Edit #${editNum} (${rel}): endLine ${endLine} exceeds file length (${fileLines.length} lines).`,
+      error: `Edit #${editNum} (${rel}): line range ${startLine}..${endLine} exceeds file length (${fileLines.length} lines).`,
     };
   }
 
-  const spanLen = endLine - startLine + 1;
+  const spanLen = isPureInsert ? 0 : endLine - startLine + 1;
   if (fileLines.length >= 100 && spanLen > fileLines.length * 0.7 && replacement.trim().length < 20) {
     return {
       ok: false,
@@ -304,21 +316,43 @@ export function applyEditsAtomically(repoRoot, edits = []) {
       }
 
       const rawMode = String(edit?.mode || "replace").trim().toLowerCase();
-      const startLine = Number.isInteger(Number(edit?.startLine)) && Number(edit?.startLine) > 0 ? Number(edit.startLine) : null;
-      const endLine = Number.isInteger(Number(edit?.endLine)) && Number(edit?.endLine) > 0 ? Number(edit.endLine) : null;
+      const parsedStart = parseLineNumber(edit?.startLine ?? edit?.start_line ?? edit?.start ?? edit?.line);
+      const parsedEnd = parseLineNumber(edit?.endLine ?? edit?.end_line ?? edit?.end);
+      const startLine = parsedStart !== null && parsedStart > 0 ? parsedStart : null;
+      // Single-line edit convenience: if startLine is provided without endLine, replace that single line
+      const endLine =
+        parsedEnd !== null && (parsedEnd > 0 || (startLine === 1 && parsedEnd === 0))
+          ? parsedEnd
+          : startLine !== null
+          ? startLine
+          : null;
       const rawSearch = String(edit?.search ?? edit?.oldText ?? edit?.find ?? "");
       const rawReplace = String(edit?.replace ?? edit?.newText ?? edit?.replacement ?? "");
       const rawContent = typeof edit?.content === "string" ? edit.content : "";
 
+      // Skip pure no-op placeholder edits regardless of mode
+      if (
+        (rawMode === "replace" || rawMode === "replace_lines" || rawMode === "lines") &&
+        !rawSearch.trim() &&
+        !rawReplace.trim() &&
+        !rawContent.trim()
+      ) {
+        continue;
+      }
+
+      const wantsLineMode = rawMode === "replace_lines" || rawMode === "lines";
+      const hasValidLineRange =
+        startLine !== null && endLine !== null && (endLine >= startLine || endLine === startLine - 1);
+
+      // If model said replace_lines with omitted/0 line numbers but DID supply non-empty `search`, fall back cleanly to search/replace!
       const isLineMode =
-        rawMode === "replace_lines" ||
-        rawMode === "lines" ||
-        (rawMode === "replace" && !rawSearch.trim() && startLine !== null && endLine !== null);
+        (wantsLineMode && (hasValidLineRange || !rawSearch.trim())) ||
+        (rawMode === "replace" && !rawSearch.trim() && hasValidLineRange);
 
       if (isLineMode) {
-        if (startLine === null || endLine === null || endLine < startLine) {
+        if (!hasValidLineRange) {
           errors.push(
-            `Edit #${idx + 1} (${rel}): replace_lines requires valid 1-based integers startLine <= endLine.`
+            `Edit #${idx + 1} (${rel}): replace_lines requires valid 1-based integers startLine <= endLine (got startLine=${JSON.stringify(edit?.startLine)}, endLine=${JSON.stringify(edit?.endLine)}).`
           );
           break;
         }
@@ -333,7 +367,18 @@ export function applyEditsAtomically(repoRoot, edits = []) {
           search: stripSyntheticContextMarkers(rawSearch),
         });
       } else {
-        otherEdits.push({ idx, edit, rel, full, rawMode, startLine, endLine, rawSearch, rawReplace, rawContent });
+        otherEdits.push({
+          idx,
+          edit,
+          rel,
+          full,
+          rawMode: wantsLineMode ? "replace" : rawMode,
+          startLine: hasValidLineRange ? startLine : null,
+          endLine: hasValidLineRange ? endLine : null,
+          rawSearch,
+          rawReplace,
+          rawContent,
+        });
       }
     }
 

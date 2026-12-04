@@ -714,6 +714,9 @@ async function solveIssue({
 
   let lastCannotSolveReason = "";
   let lastDecisionChannel = "";
+  let cachedPaidPlan = null;
+  let cachedPaidDecisionDirective = "";
+  let lastFailureWasPatchOnly = false;
 
   const allowPaidForThisIssue = allowPaidEscalationForIssue(issue, {
     allowPaidOnAutoAudit: String(process.env.ALLOW_PAID_ON_AUTO_AUDIT || "").toLowerCase() === "true",
@@ -869,53 +872,114 @@ async function solveIssue({
             );
           }
 
-          // Stage A: Generate a structured implementation plan with candidate approaches & clarifying questions (no code patches yet)
-          const planSystem = [
-            "You are operating in PLAN MODE as the senior Lua 5.1 & Warcraft Forever 1.60.1 (Interface: 16001) architect for the Pluribus Suite.",
-            "Do NOT output raw file patches yet. Instead, produce a rigorous implementation plan for an autonomous decision model (`gemini-decision-1`) to review and decide:",
-            "1. Identify the exact technical root cause in the provided source files.",
-            "2. Propose 2-3 concrete candidate `approachOptions` with clear trade-offs and WoW taint/combat risk levels.",
-            "3. Raise 0-3 high-impact `clarifyingQuestions` (each with 2-4 concrete options) when there is a meaningful behavioral or compatibility choice.",
-            "4. Outline ordered, surgical `steps` strictly adhering to Lua 5.1 (no '//' or 'goto'), combat-lockdown guards, and never editing PluribusDB/ or ExtractedNavMesh.lua.",
-          ].join("\n");
-
+          let planProposal = null;
+          let decisionDirective = "";
+          let activeFilesContext = filesContext;
           const planTimeoutMs = Math.max(2 * 60_000, Math.floor(callTimeoutMs * 0.45));
-          const planRes = await generateWithPaidModel({
-            paidAi,
-            budgetState,
-            model: paidModelId,
-            thinkingLevel: paidThinkingLevel,
-            systemInstruction: planSystem,
-            contents: solvePrompt,
-            responseSchema: PLAN_SCHEMA,
-            timeoutMs: planTimeoutMs,
-          });
 
-          const planProposal = planRes.parsed || {};
-          if (planProposal.rootCause) {
-            lastPlanSummary = planProposal.rootCause.slice(0, 600);
+          if (cachedPaidPlan && lastFailureWasPatchOnly) {
+            // Reuse already-approved Stage A+B blueprint when retrying solely after a patch format/range error!
+            planProposal = cachedPaidPlan;
+            decisionDirective = cachedPaidDecisionDirective;
+            console.log(
+              `[Solver] Reusing approved Plan Mode blueprint + ${decisionModelId} decision for Stage C retry (skipping redundant Stage A/B calls).`
+            );
+          } else {
+            // Stage A: Generate a structured implementation plan with candidate approaches & clarifying questions (no code patches yet)
+            const planSystem = [
+              "You are operating in PLAN MODE as the senior Lua 5.1 & Warcraft Forever 1.60.1 (Interface: 16001) architect for the Pluribus Suite.",
+              "Do NOT output raw file patches yet. Instead, produce a rigorous implementation plan for an autonomous decision model (`gemini-decision-1`) to review and decide:",
+              "1. Identify the exact technical root cause in the provided source files.",
+              "2. Propose 2-3 concrete candidate `approachOptions` with clear trade-offs and WoW taint/combat risk levels.",
+              "3. Raise 0-3 high-impact `clarifyingQuestions` (each with 2-4 concrete options) when there is a meaningful behavioral or compatibility choice.",
+              "4. Outline ordered, surgical `steps` strictly adhering to Lua 5.1 (no '//' or 'goto'), combat-lockdown guards, and never editing PluribusDB/ or ExtractedNavMesh.lua.",
+            ].join("\n");
+
+            const planRes = await generateWithPaidModel({
+              paidAi,
+              budgetState,
+              model: paidModelId,
+              thinkingLevel: paidThinkingLevel,
+              systemInstruction: planSystem,
+              contents: solvePrompt,
+              responseSchema: PLAN_SCHEMA,
+              timeoutMs: planTimeoutMs,
+            });
+
+            planProposal = planRes.parsed || {};
+            if (planProposal.rootCause) {
+              lastPlanSummary = planProposal.rootCause.slice(0, 600);
+            }
+
+            if (
+              planProposal.cannotSolveReason &&
+              planProposal.cannotSolveReason.trim().length > 0 &&
+              (!planProposal.steps || planProposal.steps.length === 0)
+            ) {
+              solveRes = {
+                model: planRes.model,
+                tier: "paid",
+                thinkingLevel: planRes.thinkingLevel,
+                parsed: {
+                  summary: planProposal.rootCause || "",
+                  changelogEntry: "",
+                  recommendedChannel: planProposal.recommendedChannel || "beta",
+                  recommendedBump: planProposal.recommendedBump || "patch",
+                  breakingChange: false,
+                  cannotSolveReason: planProposal.cannotSolveReason.trim(),
+                  edits: [],
+                },
+              };
+            } else {
+              // Stage B: Advisory Decision Model (`gemini-decision-1` via Decisions API v1beta)
+              // Selects best approach, resolves design questions, scores risk, and calibrates channel.
+              // NEVER vetoes paid execution or marks the issue ai-blocked — deterministic Lua/WoW checks verify the patch.
+              if (!isPaidModelExhausted(budgetState, decisionModelId)) {
+                try {
+                  const { request: decisionReq, meta: decisionMeta } = buildPlanDecisionRequest({
+                    issue,
+                    plan: planProposal,
+                    validationFeedback,
+                    model: decisionModelId,
+                  });
+                  const decRes = await evaluateWithDecisionModel({
+                    decisionsAi: paidDecisionsAi,
+                    budgetState,
+                    model: decisionReq.model,
+                    input: decisionReq.input,
+                    questions: decisionReq.questions,
+                    timeoutMs: Math.min(2 * 60_000, Math.max(30_000, callTimeoutMs - planTimeoutMs)),
+                  });
+
+                  const decisionOutcome = interpretPlanDecisions(decRes.response, decisionMeta);
+                  console.log(
+                    `[Decision Model] ${decRes.model} -> approved=${decisionOutcome.approved}, needsCaution=${decisionOutcome.needsCaution}, P(ready)=${decisionOutcome.planReadyProbability.toFixed(2)}, risk=${decisionOutcome.riskScore.toFixed(2)}/3, approach=${decisionOutcome.selectedApproachId || "default"}, channel=${decisionOutcome.releaseChannel || "deferred"}, resolvedQuestions=${decisionOutcome.resolvedQuestions.length}`
+                  );
+
+                  if (decisionOutcome.needsCaution) {
+                    console.warn(
+                      `[Decision Model] Advisory concerns noted (${decisionOutcome.rejectionReason}); proceeding to paid ${paidModelId} execution with extra safety hardening & conservative alpha channel.`
+                    );
+                  }
+
+                  lastDecisionChannel = decisionOutcome.releaseChannel || "";
+                  decisionDirective = decisionOutcome.executionDirective || "";
+                } catch (decErr) {
+                  console.warn(
+                    `[Decision Model] ${decisionModelId} unavailable (${String(decErr?.message || decErr).slice(0, 200)}); proceeding directly to paid ${paidModelId} execution with Plan Mode blueprint.`
+                  );
+                }
+              } else {
+                console.warn(
+                  `[Decision Model] ${decisionModelId} daily quota exhausted; proceeding directly to paid ${paidModelId} execution with Plan Mode blueprint.`
+                );
+              }
+              cachedPaidPlan = planProposal;
+              cachedPaidDecisionDirective = decisionDirective;
+            }
           }
 
-          if (
-            planProposal.cannotSolveReason &&
-            planProposal.cannotSolveReason.trim().length > 0 &&
-            (!planProposal.steps || planProposal.steps.length === 0)
-          ) {
-            solveRes = {
-              model: planRes.model,
-              tier: "paid",
-              thinkingLevel: planRes.thinkingLevel,
-              parsed: {
-                summary: planProposal.rootCause || "",
-                changelogEntry: "",
-                recommendedChannel: planProposal.recommendedChannel || "beta",
-                recommendedBump: planProposal.recommendedBump || "patch",
-                breakingChange: false,
-                cannotSolveReason: planProposal.cannotSolveReason.trim(),
-                edits: [],
-              },
-            };
-          } else {
+          if (!solveRes) {
             // Merge any valid additional target files discovered during planning and ALWAYS load
             // every file referenced by the plan verbatim in FULL for Stage C execution!
             const planTargetFiles = (planProposal.targetFiles || []).filter(
@@ -931,7 +995,7 @@ async function solveIssue({
             ]
               .filter(Boolean)
               .join("\n");
-            const activeFilesContext = codeIndex
+            activeFilesContext = codeIndex
               ? buildTargetedFilesContext(REPO_ROOT, targetFiles, {
                   index: codeIndex,
                   queryText: stageCQuery,
@@ -940,51 +1004,6 @@ async function solveIssue({
                   forceFullFiles: stageCForceFull,
                 }).text
               : readFilesContext(targetFiles, 280_000);
-
-            // Stage B: Advisory Decision Model (`gemini-decision-1` via Decisions API v1beta)
-            // Selects best approach, resolves design questions, scores risk, and calibrates channel.
-            // NEVER vetoes paid execution or marks the issue ai-blocked — deterministic Lua/WoW checks verify the patch.
-            let decisionDirective = "";
-            if (!isPaidModelExhausted(budgetState, decisionModelId)) {
-              try {
-                const { request: decisionReq, meta: decisionMeta } = buildPlanDecisionRequest({
-                  issue,
-                  plan: planProposal,
-                  validationFeedback,
-                  model: decisionModelId,
-                });
-                const decRes = await evaluateWithDecisionModel({
-                  decisionsAi: paidDecisionsAi,
-                  budgetState,
-                  model: decisionReq.model,
-                  input: decisionReq.input,
-                  questions: decisionReq.questions,
-                  timeoutMs: Math.min(2 * 60_000, Math.max(30_000, callTimeoutMs - planTimeoutMs)),
-                });
-
-                const decisionOutcome = interpretPlanDecisions(decRes.response, decisionMeta);
-                console.log(
-                  `[Decision Model] ${decRes.model} -> approved=${decisionOutcome.approved}, needsCaution=${decisionOutcome.needsCaution}, P(ready)=${decisionOutcome.planReadyProbability.toFixed(2)}, risk=${decisionOutcome.riskScore.toFixed(2)}/3, approach=${decisionOutcome.selectedApproachId || "default"}, channel=${decisionOutcome.releaseChannel || "deferred"}, resolvedQuestions=${decisionOutcome.resolvedQuestions.length}`
-                );
-
-                if (decisionOutcome.needsCaution) {
-                  console.warn(
-                    `[Decision Model] Advisory concerns noted (${decisionOutcome.rejectionReason}); proceeding to paid ${paidModelId} execution with extra safety hardening & conservative alpha channel.`
-                  );
-                }
-
-                lastDecisionChannel = decisionOutcome.releaseChannel || "";
-                decisionDirective = decisionOutcome.executionDirective || "";
-              } catch (decErr) {
-                console.warn(
-                  `[Decision Model] ${decisionModelId} unavailable (${String(decErr?.message || decErr).slice(0, 200)}); proceeding directly to paid ${paidModelId} execution with Plan Mode blueprint.`
-                );
-              }
-            } else {
-              console.warn(
-                `[Decision Model] ${decisionModelId} daily quota exhausted; proceeding directly to paid ${paidModelId} execution with Plan Mode blueprint.`
-              );
-            }
 
             // Stage C: Always execute the plan using paid Neon at configured thinking level (default HIGH)
             const executePrompt = [
@@ -1169,6 +1188,7 @@ async function solveIssue({
 
     const patchResult = applyEditsAtomically(REPO_ROOT, plan.edits);
     if (!patchResult.ok) {
+      lastFailureWasPatchOnly = true;
       validationFeedback = `Patch application failed:\n- ${patchResult.errors.join("\n- ")}`;
       if (isPaidPhase) {
         completedPaidAttempts++;
@@ -1179,6 +1199,7 @@ async function solveIssue({
       }
       continue;
     }
+    lastFailureWasPatchOnly = false;
 
     const branchChangedNow = [...new Set([...listWipChangedFiles(REPO_ROOT), ...patchResult.changedFiles])];
     const luaCheck = validateWorkspaceFiles(REPO_ROOT, branchChangedNow);
