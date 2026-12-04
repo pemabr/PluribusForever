@@ -1317,10 +1317,11 @@ test("Context builder pins forceFullFiles without starving late files, and patch
       forceFullFiles: ["PluribusCore/CompatibilityMatrix.lua"],
     }
   );
-  // Pinned file must come FIRST and be rendered in FULL verbatim
-  const idxCompat = ctx.text.indexOf("=== FILE: PluribusCore/CompatibilityMatrix.lua (FULL) ===");
+  // Pinned file must come FIRST and be rendered in FULL verbatim with line numbers
+  const idxCompat = ctx.text.indexOf("=== FILE: PluribusCore/CompatibilityMatrix.lua (FULL");
   const idxBigA = ctx.text.indexOf("=== FILE: PluribusCore/BigA.lua");
   assert.ok(idxCompat >= 0 && idxCompat < idxBigA, "Pinned file must appear first in FULL");
+  assert.match(ctx.text, /5\| function Compat:CheckNamespaceIsolation\(\)/);
   assert.match(ctx.text, /END_MARKER_VISIBLE/);
 
   // Patcher strips accidental synthetic `-- [VERBATIM LINES ...]` markers and trims outer newlines
@@ -1401,10 +1402,94 @@ test("Context slicer finds deep-in-file body identifiers & line ranges with prio
     }
   );
   assert.equal(paidCtx.slicedFilesCount, 0);
-  assert.match(paidCtx.text, /=== FILE: PluribusRaid\/Modules\/HiveRaidTools\.lua \(FULL\) ===/);
-  assert.match(paidCtx.text, /=== FILE: PluribusHealer\/Modules\/HiveHealBot\.lua \(FULL\) ===/);
+  assert.match(paidCtx.text, /=== FILE: PluribusRaid\/Modules\/HiveRaidTools\.lua \(FULL/);
+  assert.match(paidCtx.text, /=== FILE: PluribusHealer\/Modules\/HiveHealBot\.lua \(FULL/);
   assert.match(paidCtx.text, /CreateMarkerBar/);
   assert.match(paidCtx.text, /UpdateAllTilesVisuals/);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("Patcher replace_lines applies multi-hunk edits bottom-up, strips accidental line prefixes, rejects overlaps, and bookend-matches minor mid-block drift", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pluribus-replace-lines-"));
+  fs.mkdirSync(path.join(tmp, "PluribusCore"), { recursive: true });
+  const rel = "PluribusCore/CompatibilityMatrix.lua";
+  const abs = path.join(tmp, rel);
+
+  const initial = [
+    "-- line 1 header",
+    "local CompatibilityMatrix = {",
+    "\tallowedGlobals = {",
+    "\t\tPluribusHiveTooltips = true,",
+    "\t\tPluribusEntityTips = true,",
+    "\t},",
+    "\t",
+    "\tnamespaceMap = {}, -- comments",
+    "\teventMap = {},",
+    "\ttestResults = {},",
+    "}",
+    "return CompatibilityMatrix",
+    "",
+  ].join("\n");
+  fs.writeFileSync(abs, initial, "utf8");
+
+  // 1. Multi-hunk replace_lines on same file (top hunk expands by 2 lines; bottom hunk still uses ORIGINAL line numbers!)
+  // Also tests accidental `N| ` prefix stripping on `replace`!
+  const multiRes = applyEditsAtomically(tmp, [
+    {
+      path: rel,
+      mode: "replace_lines",
+      startLine: 4,
+      endLine: 5,
+      replace: "4| \t\tPluribusHiveTooltips = true,\n5| \t\tPluribusEntityTips = true,\n6| \t\tPluribusExtraOne = true,\n7| \t\tPluribusExtraTwo = true,",
+    },
+    {
+      path: rel,
+      mode: "replace_lines",
+      startLine: 9,
+      endLine: 10,
+      replace: "\teventMap = { updated = true },\n\ttestResults = { ok = true },",
+    },
+  ]);
+  assert.equal(multiRes.ok, true, `Expected multi-hunk replace_lines to succeed: ${multiRes.errors.join("; ")}`);
+  const afterMulti = fs.readFileSync(abs, "utf8");
+  assert.match(afterMulti, /PluribusExtraOne = true,/);
+  assert.match(afterMulti, /eventMap = \{ updated = true \},/);
+  assert.doesNotMatch(afterMulti, /^\d+\|/m, "Accidental line-number prefixes must be stripped");
+
+  // 2. Overlapping replace_lines ranges on the same file must be rejected atomically
+  const overlapRes = applyEditsAtomically(tmp, [
+    { path: rel, mode: "replace_lines", startLine: 2, endLine: 5, replace: "-- a" },
+    { path: rel, mode: "replace_lines", startLine: 5, endLine: 7, replace: "-- b" },
+  ]);
+  assert.equal(overlapRes.ok, false);
+  assert.match(overlapRes.errors[0], /overlapping replace_lines/);
+
+  // 3. Bookend fallback rescues search/replace when a middle blank/comment line differs in a 4+ line block
+  const bookendRes = applyEditsAtomically(tmp, [
+    {
+      path: rel,
+      mode: "replace",
+      search: [
+        "\t\tPluribusExtraOne = true,",
+        "\t\tPluribusExtraTwo = true,",
+        "\t},",
+        "\tnamespaceMap = {}, -- slightly edited comment",
+        "\teventMap = { updated = true },",
+        "\ttestResults = { ok = true },",
+      ].join("\n"),
+      replace: [
+        "\t\tPluribusExtraOne = true,",
+        "\t\tPluribusExtraTwo = true,",
+        "\t},",
+        "\tnamespaceMap = { rescued = true },",
+        "\teventMap = { updated = true },",
+        "\ttestResults = { ok = true },",
+      ].join("\n"),
+    },
+  ]);
+  assert.equal(bookendRes.ok, true, `Expected bookend match to succeed: ${bookendRes.errors.join("; ")}`);
+  assert.match(fs.readFileSync(abs, "utf8"), /namespaceMap = \{ rescued = true \},/);
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });

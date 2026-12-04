@@ -32,8 +32,19 @@ function normalizeLineForFlexibleMatch(line) {
     .replace(/[\t ]+$/, "");
 }
 
+function stripAccidentalLineNumbers(text) {
+  const lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length === 0) return String(text ?? "");
+  // ONLY strip `129| ` prefixes if EVERY non-empty line carries a numeric `N|` prefix
+  if (nonEmpty.every((l) => /^\s*\d+\|(?:\s|$)/.test(l))) {
+    return lines.map((l) => l.replace(/^\s*\d+\|\s?/, "")).join("\n");
+  }
+  return lines.join("\n");
+}
+
 function stripSyntheticContextMarkers(text) {
-  return String(text ?? "")
+  const cleaned = String(text ?? "")
     .replace(/\r\n/g, "\n")
     .split("\n")
     .filter(
@@ -42,6 +53,7 @@ function stripSyntheticContextMarkers(text) {
         !/^\s*--\s*\[TRUNCATED FOR TOKEN BUDGET[^\]]*\]\s*--\s*$/.test(line)
     )
     .join("\n");
+  return stripAccidentalLineNumbers(cleaned);
 }
 
 /**
@@ -98,6 +110,75 @@ function findUniqueFlexibleSpan(content, search) {
   return { kind: "not_found" };
 }
 
+/**
+ * Unambiguous bookend fallback for multi-line search blocks (>= 4 non-empty lines):
+ * If the model dropped/added a blank line or tweaked a comment in the middle of a search block,
+ * match ONLY when BOTH the opening 2 non-empty lines AND closing 2 non-empty lines occur
+ * uniquely in the file and bound a plausible span length.
+ */
+function findUniqueBookendSpan(content, search) {
+  const rawSearchLines = String(search ?? "").replace(/\r\n/g, "\n").split("\n");
+  const nonEmptyNorm = rawSearchLines
+    .map(normalizeLineForFlexibleMatch)
+    .filter((l) => l.length > 0);
+  if (nonEmptyNorm.length < 4) return { kind: "not_found" };
+
+  const headPair = [nonEmptyNorm[0], nonEmptyNorm[1]];
+  const tailPair = [nonEmptyNorm[nonEmptyNorm.length - 2], nonEmptyNorm[nonEmptyNorm.length - 1]];
+  // Ensure head and tail pairs carry enough signal (not just "end" / "}")
+  if (headPair.join("").length < 14 || tailPair.join("").length < 10) {
+    return { kind: "not_found" };
+  }
+
+  const rawLines = content.split("\n");
+  const lineOffsets = [];
+  let pos = 0;
+  for (let i = 0; i < rawLines.length; i++) {
+    const start = pos;
+    const end = pos + rawLines[i].length;
+    lineOffsets.push({ idx: i, start, end, norm: normalizeLineForFlexibleMatch(rawLines[i]) });
+    pos = end + 1;
+  }
+
+  const findPairMatches = (pair) => {
+    const hits = [];
+    for (let i = 0; i < lineOffsets.length; i++) {
+      if (lineOffsets[i].norm !== pair[0]) continue;
+      // Allow up to 1 blank line between the 2 non-empty lines in the pair
+      for (let j = i + 1; j <= Math.min(lineOffsets.length - 1, i + 2); j++) {
+        if (lineOffsets[j].norm === "") continue;
+        if (lineOffsets[j].norm === pair[1]) {
+          hits.push({ firstLine: i, lastLine: j });
+        }
+        break;
+      }
+    }
+    return hits;
+  };
+
+  const headHits = findPairMatches(headPair);
+  const tailHits = findPairMatches(tailPair);
+  if (headHits.length !== 1 || tailHits.length !== 1) return { kind: "not_found" };
+
+  const startLine = headHits[0].firstLine;
+  const endLine = tailHits[0].lastLine;
+  if (endLine <= headHits[0].lastLine) return { kind: "not_found" };
+
+  const actualLines = endLine - startLine + 1;
+  const expectedLines = rawSearchLines.length;
+  const maxLines = Math.max(expectedLines + 15, Math.ceil(expectedLines * 1.45));
+  const minLines = Math.max(4, Math.floor(expectedLines * 0.55));
+  if (actualLines < minLines || actualLines > maxLines) {
+    return { kind: "not_found" };
+  }
+
+  return {
+    kind: "unique",
+    start: lineOffsets[startLine].start,
+    end: lineOffsets[endLine].end,
+  };
+}
+
 function buildSearchMismatchHint(content, search) {
   const searchLines = String(search ?? "")
     .replace(/\r\n/g, "\n")
@@ -116,15 +197,63 @@ function buildSearchMismatchHint(content, search) {
     }
   }
   if (hitLines.length > 0) {
-    return ` (Hint: search line 1 matched near L${hitLines.join("/L")}, but subsequent lines differed — copy the exact verbatim lines from the file.)`;
+    return ` (Hint: search line 1 matched near L${hitLines.join("/L")}, but subsequent lines differed — use mode='replace_lines' with exact startLine/endLine from the numbered source.)`;
   }
-  return "";
+  return " (Hint: use mode='replace_lines' with exact startLine/endLine from the numbered source.)";
+}
+
+function applyLineRangeReplacement(current, startLine, endLine, replacement, rel, editNum) {
+  const hadCRLF = current.includes("\r\n");
+  const hadTrailingNewline = current.endsWith("\n");
+  const normalized = current.replace(/\r\n/g, "\n");
+  const fileLines = hadTrailingNewline ? normalized.slice(0, -1).split("\n") : normalized.split("\n");
+
+  if (!Number.isInteger(startLine) || !Number.isInteger(endLine) || startLine < 1 || endLine < startLine) {
+    return {
+      ok: false,
+      error: `Edit #${editNum} (${rel}): replace_lines requires valid 1-based integers startLine <= endLine (got ${startLine}..${endLine}).`,
+    };
+  }
+  if (endLine > fileLines.length) {
+    return {
+      ok: false,
+      error: `Edit #${editNum} (${rel}): endLine ${endLine} exceeds file length (${fileLines.length} lines).`,
+    };
+  }
+
+  const spanLen = endLine - startLine + 1;
+  if (fileLines.length >= 100 && spanLen > fileLines.length * 0.7 && replacement.trim().length < 20) {
+    return {
+      ok: false,
+      error: `Edit #${editNum} (${rel}): refused deleting ${spanLen}/${fileLines.length} lines with an empty/stub replacement.`,
+    };
+  }
+
+  const repNorm = replacement.replace(/\r\n/g, "\n");
+  const repLines = repNorm === "" ? [] : repNorm.endsWith("\n") ? repNorm.slice(0, -1).split("\n") : repNorm.split("\n");
+
+  const nextLines = [
+    ...fileLines.slice(0, startLine - 1),
+    ...repLines,
+    ...fileLines.slice(endLine),
+  ];
+
+  let joined = nextLines.join("\n");
+  if (hadTrailingNewline || repNorm.endsWith("\n")) {
+    joined += "\n";
+  }
+  if (hadCRLF) {
+    joined = joined.replace(/\n/g, "\r\n");
+  }
+  return { ok: true, content: joined };
 }
 
 /**
  * Atomically apply a list of edits returned by Gemini:
- * Each edit: { path, mode: "replace" | "create", search?, replace?, content? }
- * Rolls back ALL files if any single edit fails or targets a disallowed path.
+ * Each edit: { path, mode: "replace_lines" | "replace" | "create" | "append", startLine?, endLine?, search?, replace?, content? }
+ * - Multiple `replace_lines` edits on the same file are validated for non-overlap and applied bottom-up
+ *   so line numbers from the original file NEVER shift during the batch!
+ * - Rolls back ALL files if any single edit fails or targets a disallowed path.
  */
 export function applyEditsAtomically(repoRoot, edits = []) {
   if (!Array.isArray(edits) || edits.length === 0) {
@@ -154,6 +283,11 @@ export function applyEditsAtomically(repoRoot, edits = []) {
   };
 
   try {
+    // Pre-classify edits so `replace_lines` edits on each file can be validated for non-overlap
+    // and executed bottom-up (descending startLine) BEFORE other edits!
+    const lineEditsByFile = new Map(); // rel -> [{ idx, full, startLine, endLine, replace, search }]
+    const otherEdits = [];
+
     for (let idx = 0; idx < edits.length; idx++) {
       const edit = edits[idx];
       const rel = String(edit?.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
@@ -170,102 +304,220 @@ export function applyEditsAtomically(repoRoot, edits = []) {
       }
 
       const rawMode = String(edit?.mode || "replace").trim().toLowerCase();
+      const startLine = Number.isInteger(Number(edit?.startLine)) && Number(edit?.startLine) > 0 ? Number(edit.startLine) : null;
+      const endLine = Number.isInteger(Number(edit?.endLine)) && Number(edit?.endLine) > 0 ? Number(edit.endLine) : null;
       const rawSearch = String(edit?.search ?? edit?.oldText ?? edit?.find ?? "");
       const rawReplace = String(edit?.replace ?? edit?.newText ?? edit?.replacement ?? "");
       const rawContent = typeof edit?.content === "string" ? edit.content : "";
 
-      // Skip pure no-op placeholder edits (e.g., model listed an untouched file with empty search/replace/content)
-      if (rawMode === "replace" && !rawSearch.trim() && !rawReplace.trim() && !rawContent.trim()) {
-        continue;
-      }
+      const isLineMode =
+        rawMode === "replace_lines" ||
+        rawMode === "lines" ||
+        (rawMode === "replace" && !rawSearch.trim() && startLine !== null && endLine !== null);
 
-      const isExplicitCreateOrOverwrite =
-        rawMode === "create" || rawMode === "overwrite" || rawMode === "write";
-      const isImplicitFullContent =
-        rawMode === "replace" && !rawSearch.trim() && !rawReplace.trim() && rawContent.trim().length > 0;
-
-      if (isExplicitCreateOrOverwrite || isImplicitFullContent) {
-        if (rawContent.trim().length === 0) {
-          errors.push(`Edit #${idx + 1} (${rel}): ${rawMode} mode requires non-empty content.`);
-          break;
-        }
-        const exists = fs.existsSync(full);
-        const existingContent = exists ? fs.readFileSync(full, "utf8") : null;
-        // Guard against a model accidentally overwriting a large existing file with a short snippet when mode was 'replace'
-        if (
-          isImplicitFullContent &&
-          existingContent !== null &&
-          existingContent.length > 200 &&
-          rawContent.length < Math.floor(existingContent.length * 0.4)
-        ) {
+      if (isLineMode) {
+        if (startLine === null || endLine === null || endLine < startLine) {
           errors.push(
-            `Edit #${idx + 1} (${rel}): search block is empty and 'content' looks like a partial snippet rather than the full file. In 'replace' mode, copy 2-5 existing verbatim lines into 'search' as an anchor and put the updated lines in 'replace'.`
+            `Edit #${idx + 1} (${rel}): replace_lines requires valid 1-based integers startLine <= endLine.`
           );
           break;
         }
-        if (!backups.has(full)) {
-          backups.set(full, existingContent);
-        }
-        fs.mkdirSync(path.dirname(full), { recursive: true });
-        fs.writeFileSync(full, rawContent, "utf8");
-        changedRelSet.add(rel);
-      } else if (rawMode === "append") {
+        if (!lineEditsByFile.has(rel)) lineEditsByFile.set(rel, []);
+        lineEditsByFile.get(rel).push({
+          idx,
+          rel,
+          full,
+          startLine,
+          endLine,
+          replace: stripSyntheticContextMarkers(rawReplace || rawContent),
+          search: stripSyntheticContextMarkers(rawSearch),
+        });
+      } else {
+        otherEdits.push({ idx, edit, rel, full, rawMode, startLine, endLine, rawSearch, rawReplace, rawContent });
+      }
+    }
+
+    // 1. Apply all `replace_lines` edits per file in DESCENDING startLine order (after checking non-overlap)
+    if (errors.length === 0) {
+      for (const [rel, fileLineEdits] of lineEditsByFile.entries()) {
+        const full = fileLineEdits[0].full;
         if (!fs.existsSync(full)) {
-          errors.push(`Edit #${idx + 1} (${rel}): target file does not exist.`);
+          errors.push(`Edit #${fileLineEdits[0].idx + 1} (${rel}): target file does not exist.`);
           break;
         }
-        const toAppend = rawReplace || rawContent;
-        if (!toAppend.trim()) {
+        // Check overlapping ranges
+        const asc = [...fileLineEdits].sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
+        for (let k = 1; k < asc.length; k++) {
+          if (asc[k].startLine <= asc[k - 1].endLine) {
+            errors.push(
+              `Edit #${asc[k].idx + 1} (${rel}): overlapping replace_lines ranges L${asc[k - 1].startLine}-${asc[k - 1].endLine} and L${asc[k].startLine}-${asc[k].endLine}. Merge them into one range.`
+            );
+            break;
+          }
+        }
+        if (errors.length > 0) break;
+
+        let current = fs.readFileSync(full, "utf8");
+        if (!backups.has(full)) {
+          backups.set(full, current);
+        }
+
+        // Apply bottom-up so earlier line numbers stay exact
+        const desc = [...fileLineEdits].sort((a, b) => b.startLine - a.startLine);
+        for (const item of desc) {
+          const res = applyLineRangeReplacement(
+            current,
+            item.startLine,
+            item.endLine,
+            item.replace,
+            rel,
+            item.idx + 1
+          );
+          if (!res.ok) {
+            errors.push(res.error);
+            break;
+          }
+          current = res.content;
+        }
+        if (errors.length > 0) break;
+
+        fs.writeFileSync(full, current, "utf8");
+        changedRelSet.add(rel);
+      }
+    }
+
+    // 2. Apply remaining search/replace, create, and append edits
+    if (errors.length === 0) {
+      for (const item of otherEdits) {
+        const { idx, rel, full, rawMode, startLine, endLine, rawSearch, rawReplace, rawContent } = item;
+
+        // Skip pure no-op placeholder edits (e.g., model listed an untouched file with empty search/replace/content)
+        if (rawMode === "replace" && !rawSearch.trim() && !rawReplace.trim() && !rawContent.trim()) {
           continue;
         }
-        const current = fs.readFileSync(full, "utf8");
-        if (!backups.has(full)) {
-          backups.set(full, current);
-        }
-        const sep = current.endsWith("\n") ? "\n" : "\n\n";
-        fs.writeFileSync(full, current + sep + toAppend + (toAppend.endsWith("\n") ? "" : "\n"), "utf8");
-        changedRelSet.add(rel);
-      } else {
-        if (!fs.existsSync(full)) {
-          errors.push(`Edit #${idx + 1} (${rel}): target file does not exist.`);
-          break;
-        }
-        const search = stripSyntheticContextMarkers(rawSearch);
-        const replacement = stripSyntheticContextMarkers(rawReplace);
-        if (!search.trim()) {
-          errors.push(
-            `Edit #${idx + 1} (${rel}): search block is empty. In 'replace' mode, copy 2-5 existing verbatim lines from ${rel} into 'search' as an anchor and include those anchor lines plus your new code in 'replace' (or omit untouched files from 'edits').`
-          );
-          break;
-        }
-        const current = fs.readFileSync(full, "utf8");
-        if (!backups.has(full)) {
-          backups.set(full, current);
-        }
-        const firstIdx = current.indexOf(search);
-        let updated = null;
-        if (firstIdx !== -1) {
-          const secondIdx = current.indexOf(search, firstIdx + 1);
-          if (secondIdx !== -1) {
-            errors.push(`Edit #${idx + 1} (${rel}): search block matched multiple locations; include more surrounding context.`);
+
+        const isExplicitCreateOrOverwrite =
+          rawMode === "create" || rawMode === "overwrite" || rawMode === "write";
+        const isImplicitFullContent =
+          rawMode === "replace" && !rawSearch.trim() && !rawReplace.trim() && rawContent.trim().length > 0;
+
+        if (isExplicitCreateOrOverwrite || isImplicitFullContent) {
+          const cleanedContent = stripSyntheticContextMarkers(rawContent);
+          if (cleanedContent.trim().length === 0) {
+            errors.push(`Edit #${idx + 1} (${rel}): ${rawMode} mode requires non-empty content.`);
             break;
           }
-          updated = current.slice(0, firstIdx) + replacement + current.slice(firstIdx + search.length);
+          const exists = fs.existsSync(full);
+          const existingContent = exists ? fs.readFileSync(full, "utf8") : null;
+          if (
+            isImplicitFullContent &&
+            existingContent !== null &&
+            existingContent.length > 200 &&
+            cleanedContent.length < Math.floor(existingContent.length * 0.4)
+          ) {
+            errors.push(
+              `Edit #${idx + 1} (${rel}): search block is empty and 'content' looks like a partial snippet rather than the full file. Use mode='replace_lines' with startLine/endLine or copy 2-5 existing verbatim lines into 'search'.`
+            );
+            break;
+          }
+          if (!backups.has(full)) {
+            backups.set(full, existingContent);
+          }
+          fs.mkdirSync(path.dirname(full), { recursive: true });
+          fs.writeFileSync(full, cleanedContent, "utf8");
+          changedRelSet.add(rel);
+        } else if (rawMode === "append") {
+          if (!fs.existsSync(full)) {
+            errors.push(`Edit #${idx + 1} (${rel}): target file does not exist.`);
+            break;
+          }
+          const toAppend = stripSyntheticContextMarkers(rawReplace || rawContent);
+          if (!toAppend.trim()) {
+            continue;
+          }
+          const current = fs.readFileSync(full, "utf8");
+          if (!backups.has(full)) {
+            backups.set(full, current);
+          }
+          const sep = current.endsWith("\n") ? "\n" : "\n\n";
+          fs.writeFileSync(full, current + sep + toAppend + (toAppend.endsWith("\n") ? "" : "\n"), "utf8");
+          changedRelSet.add(rel);
         } else {
-          const flex = findUniqueFlexibleSpan(current, search);
-          if (flex.kind === "unique") {
-            updated = current.slice(0, flex.start) + replacement + current.slice(flex.end);
-          } else if (flex.kind === "multiple") {
-            errors.push(`Edit #${idx + 1} (${rel}): search block matched multiple locations (whitespace-normalized); include more surrounding context.`);
-            break;
-          } else {
-            const hint = buildSearchMismatchHint(current, search);
-            errors.push(`Edit #${idx + 1} (${rel}): exact search block not found in file.${hint}`);
+          if (!fs.existsSync(full)) {
+            errors.push(`Edit #${idx + 1} (${rel}): target file does not exist.`);
             break;
           }
+          const search = stripSyntheticContextMarkers(rawSearch);
+          const replacement = stripSyntheticContextMarkers(rawReplace);
+          if (!search.trim()) {
+            errors.push(
+              `Edit #${idx + 1} (${rel}): search block is empty. Use mode='replace_lines' with startLine/endLine, or copy 2-5 existing verbatim lines from ${rel} into 'search' as an anchor.`
+            );
+            break;
+          }
+          const current = fs.readFileSync(full, "utf8");
+          if (!backups.has(full)) {
+            backups.set(full, current);
+          }
+          const firstIdx = current.indexOf(search);
+          let updated = null;
+          if (firstIdx !== -1) {
+            const secondIdx = current.indexOf(search, firstIdx + 1);
+            if (secondIdx !== -1) {
+              if (startLine !== null && endLine !== null) {
+                const res = applyLineRangeReplacement(current, startLine, endLine, replacement, rel, idx + 1);
+                if (res.ok) {
+                  updated = res.content;
+                } else {
+                  errors.push(res.error);
+                  break;
+                }
+              } else {
+                errors.push(`Edit #${idx + 1} (${rel}): search block matched multiple locations; include more surrounding context or use mode='replace_lines' with startLine/endLine.`);
+                break;
+              }
+            } else {
+              updated = current.slice(0, firstIdx) + replacement + current.slice(firstIdx + search.length);
+            }
+          } else {
+            const flex = findUniqueFlexibleSpan(current, search);
+            if (flex.kind === "unique") {
+              updated = current.slice(0, flex.start) + replacement + current.slice(flex.end);
+            } else if (flex.kind === "multiple") {
+              if (startLine !== null && endLine !== null) {
+                const res = applyLineRangeReplacement(current, startLine, endLine, replacement, rel, idx + 1);
+                if (res.ok) {
+                  updated = res.content;
+                } else {
+                  errors.push(res.error);
+                  break;
+                }
+              } else {
+                errors.push(`Edit #${idx + 1} (${rel}): search block matched multiple locations (whitespace-normalized); include more surrounding context or use mode='replace_lines' with startLine/endLine.`);
+                break;
+              }
+            } else {
+              const bookend = findUniqueBookendSpan(current, search);
+              if (bookend.kind === "unique") {
+                updated = current.slice(0, bookend.start) + replacement + current.slice(bookend.end);
+              } else if (startLine !== null && endLine !== null) {
+                const res = applyLineRangeReplacement(current, startLine, endLine, replacement, rel, idx + 1);
+                if (res.ok) {
+                  updated = res.content;
+                } else {
+                  errors.push(res.error);
+                  break;
+                }
+              } else {
+                const hint = buildSearchMismatchHint(current, search);
+                errors.push(`Edit #${idx + 1} (${rel}): exact search block not found in file.${hint}`);
+                break;
+              }
+            }
+          }
+          fs.writeFileSync(full, updated, "utf8");
+          changedRelSet.add(rel);
         }
-        fs.writeFileSync(full, updated, "utf8");
-        changedRelSet.add(rel);
       }
     }
 

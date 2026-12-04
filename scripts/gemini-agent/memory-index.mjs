@@ -722,12 +722,17 @@ function mergePrioritizedRanges(items, totalLines) {
   return merged;
 }
 
+export function formatNumberedLines(text, startLine = 1) {
+  const lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
+  return lines.map((line, idx) => `${startLine + idx}| ${line}`).join("\n");
+}
+
 /**
  * Builds a token-optimized source context for the target files:
- * - Small files (<= `fullFileThreshold` chars) or `forceFullFiles` are included verbatim in full.
- * - Large files (> `fullFileThreshold` chars) are sliced cleanly using zero-token symbol + body-identifier
- *   + line-range scanning, prioritizing matched sections BEFORE header/fallback sections so deep-in-file
- *   functions (e.g. L591-L1135 or L1150-L1742) are NEVER dropped!
+ * - Small/normal files (<= `fullFileThreshold` chars) or `forceFullFiles` are included verbatim in full
+ *   with 1-based line numbers (`129| ...`) so `mode: "replace_lines"` edits apply with near-100% reliability.
+ * - Truly massive files (> `fullFileThreshold` chars) are sliced cleanly using zero-token symbol + body-identifier
+ *   + line-range scanning, prioritizing matched sections BEFORE header/fallback sections.
  */
 export function buildTargetedFilesContext(
   repoRoot,
@@ -735,11 +740,12 @@ export function buildTargetedFilesContext(
   {
     index = null,
     queryText = "",
-    maxTotalChars = 95_000,
-    fullFileThreshold = 14_000,
+    maxTotalChars = 125_000,
+    fullFileThreshold = 45_000,
     paddingLines = 22,
     forceFullFiles = [],
     requestedSymbols = [],
+    includeLineNumbers = true,
   } = {}
 ) {
   const combinedQuery =
@@ -758,7 +764,7 @@ export function buildTargetedFilesContext(
       .filter(Boolean)
   );
 
-  // Pin forceFullFiles (e.g. files whose previous search block failed) to the front so they are NEVER starved
+  // Pin forceFullFiles (e.g. files whose previous edit failed) to the front so they are NEVER starved
   const orderedPaths = [];
   const seenPaths = new Set();
   for (const rawRel of [...filePaths]) {
@@ -783,6 +789,9 @@ export function buildTargetedFilesContext(
   let usedChars = 0;
   let fullBytesTotal = 0;
   let slicedFilesCount = 0;
+  const lineNumNote = includeLineNumbers
+    ? "; line numbers 'N| ' are reference-only for mode='replace_lines' (startLine/endLine) — NEVER include 'N| ' in replace/search"
+    : "";
 
   for (let fileIdx = 0; fileIdx < validFiles.length; fileIdx++) {
     const rel = validFiles[fileIdx];
@@ -813,18 +822,23 @@ export function buildTargetedFilesContext(
       let chunk = content;
       let isTruncated = false;
       if (chunk.length > allowedChars) {
-        chunk = chunk.slice(0, allowedChars) + "\n-- [TRUNCATED FOR TOKEN BUDGET — remaining lines exist intact on disk] --\n";
+        chunk = chunk.slice(0, allowedChars);
         isTruncated = true;
       }
+      const renderedBody = includeLineNumbers ? formatNumberedLines(chunk, 1) : chunk;
+      const bodyWithNote = isTruncated
+        ? renderedBody + "\n-- [TRUNCATED FOR TOKEN BUDGET — remaining lines exist intact on disk] --"
+        : renderedBody;
+      const totalLines = content.split(/\r?\n/).length;
       const label = isTruncated
-        ? `PARTIAL — truncated at ${allowedChars}/${content.length} chars for token budget; rest of file exists intact on disk`
-        : "FULL";
-      blocks.push(`=== FILE: ${rel} (${label}) ===\n${chunk}\n=== END FILE: ${rel} ===`);
+        ? `PARTIAL — truncated at ${allowedChars}/${content.length} chars for token budget; rest of file exists intact on disk${lineNumNote}`
+        : `FULL — ${totalLines} lines${lineNumNote}`;
+      blocks.push(`=== FILE: ${rel} (${label}) ===\n${bodyWithNote}\n=== END FILE: ${rel} ===`);
       usedChars += chunk.length;
       continue;
     }
 
-    // Smart zero-token symbol + body-identifier + line-range slicing for large files!
+    // Smart zero-token symbol + body-identifier + line-range slicing for truly huge files!
     const lines = content.split(/\r?\n/);
     const totalLines = lines.length;
     const baseLower = path.basename(rel).toLowerCase();
@@ -845,7 +859,6 @@ export function buildTargetedFilesContext(
           if (lowerLine.includes(tok)) {
             const lineNum = i + 1;
             bodyHitLines.push(lineNum);
-            // Credit enclosing symbol
             for (const sym of entry.symbols) {
               if (lineNum >= sym.startLine && lineNum <= sym.endLine) {
                 symbolBodyHits.set(sym.name, (symbolBodyHits.get(sym.name) || 0) + 1);
@@ -880,14 +893,13 @@ export function buildTargetedFilesContext(
 
     const hitSyms = scoredSyms.filter((s) => s.score > 0).sort((a, b) => b.score - a.score);
     const prioritizedRanges = [
-      { start: 1, end: Math.min(55, totalLines), priority: 1 }, // Always consider module header
+      { start: 1, end: Math.min(55, totalLines), priority: 1 },
     ];
 
     for (const ln of explicitLines) {
       prioritizedRanges.push({ start: ln - paddingLines, end: ln + paddingLines, priority: 3 });
     }
     for (const [rs, re] of explicitRanges) {
-      // Cap single explicit range window at 220 lines per chunk so it stays focused
       prioritizedRanges.push({ start: rs - 10, end: Math.min(re + 10, rs + 220), priority: 3 });
     }
     for (const ln of bodyHitLines.slice(0, 12)) {
@@ -911,7 +923,7 @@ export function buildTargetedFilesContext(
       .join("\n");
 
     const headerChunk = [
-      `=== FILE: ${rel} (INDEXED SLICE — ${totalLines} lines total; omitted lines exist intact on disk — NEVER copy '-- [VERBATIM LINES ...]' markers into edits) ===`,
+      `=== FILE: ${rel} (INDEXED SLICE — ${totalLines} lines total; omitted lines exist intact on disk${lineNumNote}) ===`,
       `-- Symbol Index (${entry.symbols.length} symbols):\n${tocLines}`,
     ];
 
@@ -921,11 +933,11 @@ export function buildTargetedFilesContext(
     );
     let fileChars = headerChunk.join("\n").length;
 
-    // Priority-first selection: pick highest-priority matched blocks first, THEN sort ascending by line number!
     const candidatesByPriority = [...merged].sort((a, b) => b.priority - a.priority || a.start - b.start);
     const chosenBlocks = [];
     for (const rng of candidatesByPriority) {
-      const sliceText = lines.slice(rng.start - 1, rng.end).join("\n");
+      const sliceRaw = lines.slice(rng.start - 1, rng.end).join("\n");
+      const sliceText = includeLineNumbers ? formatNumberedLines(sliceRaw, rng.start) : sliceRaw;
       const block = `-- [VERBATIM LINES ${rng.start}-${rng.end} of ${totalLines}] --\n${sliceText}`;
       if (fileChars + block.length > perFileBudget && chosenBlocks.length > 0) {
         continue;

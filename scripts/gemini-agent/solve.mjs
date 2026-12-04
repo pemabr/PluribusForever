@@ -57,6 +57,7 @@ import {
   buildOrUpdateCodeIndex,
   buildTargetedFilesContext,
   formatMemoryIndexMarkdown,
+  formatNumberedLines,
   loadCodeIndex,
   loadMemoryState,
   queryCodeIndex,
@@ -202,9 +203,29 @@ const PATCH_SCHEMA = {
         type: Type.OBJECT,
         properties: {
           path: { type: Type.STRING, description: "Relative file path inside Pluribus* or tools/" },
-          mode: { type: Type.STRING, description: "'replace' for exact search/replace on an existing file (requires non-empty 'search'), or 'create' ONLY for a brand-new file" },
-          search: { type: Type.STRING, description: "NON-EMPTY exact verbatim multi-line anchor substring copied from the file (REQUIRED when mode='replace'; to insert code, include 2-4 existing surrounding lines here and repeat them with your additions in 'replace')" },
-          replace: { type: Type.STRING, description: "Replacement text including any kept anchor lines (required when mode='replace')" },
+          mode: {
+            type: Type.STRING,
+            description:
+              "PREFERRED: 'replace_lines' (uses 1-based startLine..endLine from the numbered source + 'replace', zero search mismatch!). Alternatives: 'replace' (small exact search/replace), 'append', or 'create' (brand-new file).",
+          },
+          startLine: {
+            type: Type.INTEGER,
+            description: "1-based inclusive starting line number from the 'N| ' source display (REQUIRED for mode='replace_lines').",
+          },
+          endLine: {
+            type: Type.INTEGER,
+            description: "1-based inclusive ending line number from the 'N| ' source display (REQUIRED for mode='replace_lines').",
+          },
+          search: {
+            type: Type.STRING,
+            description:
+              "Leave empty ('') for mode='replace_lines'. For mode='replace' ONLY: short non-empty verbatim anchor copied from the file (WITHOUT 'N| ' prefixes).",
+          },
+          replace: {
+            type: Type.STRING,
+            description:
+              "Replacement Lua/Python code (WITHOUT 'N| ' line-number prefixes) for mode='replace_lines' or mode='replace'.",
+          },
           content: { type: Type.STRING, description: "Full file content (ONLY when mode='create' for a brand-new file)" },
         },
         required: ["path", "mode"],
@@ -308,20 +329,26 @@ function listRepoAddonFiles() {
   return results;
 }
 
-function readFilesContext(filePaths, maxTotalChars = 110_000) {
+function readFilesContext(filePaths, maxTotalChars = 150_000) {
   const blocks = [];
   let used = 0;
   for (const rel of filePaths) {
     if (!isAllowedEditPath(rel)) continue;
     const abs = path.join(REPO_ROOT, rel);
     if (!fs.existsSync(abs)) continue;
-    let content = fs.readFileSync(abs, "utf8");
-    const budget = Math.max(8_000, maxTotalChars - used);
-    if (content.length > budget) {
-      content = content.slice(0, budget) + "\n-- [TRUNCATED FOR TOKEN BUDGET] --\n";
-    }
-    blocks.push(`=== FILE: ${rel} ===\n${content}\n=== END FILE: ${rel} ===`);
-    used += content.length;
+    const raw = fs.readFileSync(abs, "utf8");
+    const totalLines = raw.split(/\r?\n/).length;
+    const budget = Math.max(12_000, maxTotalChars - used);
+    const truncated = raw.length > budget;
+    const slice = truncated ? raw.slice(0, budget) : raw;
+    const numbered =
+      formatNumberedLines(slice, 1) +
+      (truncated ? "\n-- [TRUNCATED FOR TOKEN BUDGET — remaining lines exist intact on disk] --" : "");
+    const label = truncated
+      ? `PARTIAL — truncated at ${budget}/${raw.length} chars; line numbers 'N| ' are reference-only`
+      : `FULL — ${totalLines} lines; line numbers 'N| ' are reference-only for mode='replace_lines'`;
+    blocks.push(`=== FILE: ${rel} (${label}) ===\n${numbered}\n=== END FILE: ${rel} ===`);
+    used += slice.length;
     if (used >= maxTotalChars) break;
   }
   return blocks.join("\n\n");
@@ -679,7 +706,7 @@ async function solveIssue({
     "2. Guard any secure frame mutations with `not (InCombatLockdown and InCombatLockdown())`.",
     "3. Guard optional APIs and table accesses cleanly against nil errors.",
     "4. NEVER hook OnMouseDown/OnMouseUp on WorldMapFrame.ScrollContainer.Child (breaks zone clicking).",
-    "5. Provide surgical, exact search-and-replace hunks in `edits` where `search` is NON-EMPTY and appears verbatim once in the file. To insert new code, anchor `search` on 2-4 existing verbatim lines and include them with your additions in `replace`. Omit files you are not changing, and keep every JSON string concise — NEVER dump entire files or repeat lines.",
+    "5. PREFER `mode: \"replace_lines\"` with `startLine` and `endLine` (1-based inclusive line numbers read directly from the `N| ` prefixes in the source below) and `replace` containing ONLY the new code (NEVER include `N| ` prefixes, and leave `search: \"\"`). Multiple `replace_lines` edits on the same file are applied bottom-up automatically using the ORIGINAL line numbers shown. Omit files you are not changing, and keep JSON compact — NEVER dump entire unchanged files.",
     "6. Only edit files inside non-DB Pluribus* addon directories or tools/. Do NOT ask for human confirmation. If the root cause lives solely outside allowed paths (e.g. `.github/` or `scripts/gemini-agent/`), immediately set `cannotSolveReason` and `edits: []` instead of guessing.",
     "7. NEVER edit files inside PluribusDB/ or PluribusNavigation/Data/ExtractedNavMesh.lua — those are generated locally on the maintainer's PC from game files and pushed directly to `main`. If a DB or NavMesh issue needs fixing, edit ONLY the Python generator scripts in tools/ (or the runtime consumer addon).",
     "8. Classify `recommendedChannel` conservatively: 'alpha' for new features/refactors/multi-file changes, 'beta' for standard bug fixes, 'release' ONLY for tiny low-risk surgical hotfixes.",
@@ -768,11 +795,13 @@ async function solveIssue({
       ? buildTargetedFilesContext(REPO_ROOT, targetFiles, {
           index: codeIndex,
           queryText: queryForContext,
-          maxTotalChars: isPaidPhase ? 280_000 : nextStep.attemptNumber === 1 ? 75_000 : 120_000,
-          fullFileThreshold: isPaidPhase ? 90_000 : 16_000,
-          forceFullFiles: isPaidPhase ? [...new Set([...feedbackForcedFiles, ...targetFiles.slice(0, 4)])] : feedbackForcedFiles,
+          maxTotalChars: isPaidPhase ? 280_000 : nextStep.attemptNumber === 1 ? 125_000 : 200_000,
+          fullFileThreshold: isPaidPhase || nextStep.attemptNumber > 1 ? 100_000 : 45_000,
+          forceFullFiles: isPaidPhase
+            ? [...new Set([...feedbackForcedFiles, ...targetFiles.slice(0, 6)])]
+            : feedbackForcedFiles,
         })
-      : { text: readFilesContext(targetFiles, isPaidPhase ? 280_000 : 120_000), estimatedTokensSaved: 0, slicedFilesCount: 0 };
+      : { text: readFilesContext(targetFiles, isPaidPhase ? 280_000 : 180_000), estimatedTokensSaved: 0, slicedFilesCount: 0 };
     const filesContext = targetedCtx.text;
     if (targetedCtx.estimatedTokensSaved > 0) {
       runSavings.tokensSaved += targetedCtx.estimatedTokensSaved;
@@ -968,7 +997,7 @@ async function solveIssue({
               validationFeedback ? `PREVIOUS ATTEMPT FAILED — FIX THESE EXACT ERRORS:\n${validationFeedback}` : "",
               `PLAN MODE BLUEPRINT:\n${JSON.stringify(planProposal, null, 2)}`,
               decisionDirective,
-              "Follow the selected approach, resolved design decisions, and any safety hardening notes above strictly, and emit exact verbatim search/replace edits.",
+              "Follow the selected approach, resolved design decisions, and any safety hardening notes above strictly. Prefer mode='replace_lines' using exact 1-based startLine/endLine from the 'N| ' source lines below (NEVER include 'N| ' prefixes in 'replace').",
               `Relevant Source Files:\n${activeFilesContext}`,
             ]
               .filter(Boolean)
@@ -1198,7 +1227,7 @@ async function solveIssue({
         "A fast draft model wrote a candidate fix that already passed syntax and simulator checks.",
         "Inspect the issue, the git diff, and the touched files carefully for subtle bugs: nil-dereference edge cases, combat-lockdown/taint hazards, Lua 5.1 incompatibilities, missed requirements, or regressions.",
         "If the fix is solid and complete, set `approved=true` and `edits=[]` (keep reviewNotes concise).",
-        "If anything needs correction or hardening, set `approved=false` and emit exact verbatim `edits` against the CURRENT files shown below.",
+        "If anything needs correction or hardening, set `approved=false` and emit surgical `edits` against the CURRENT numbered files shown below (prefer `mode='replace_lines'` with exact `startLine`/`endLine`, WITHOUT `'N| '` prefixes in `replace`).",
       ].join("\n");
       const reviewPrompt = [
         `Issue #${issue.number} [${priority.toUpperCase()}, complexity ${complexity}/5]: ${issue.title}`,
