@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-04T19:16:15.151Z",
+  "updatedAt": "2026-12-04T19:36:50.739Z",
   "files": {
     "PluribusCore/CompatibilityMatrix.lua": {
-      "hash": "5c6862cb41e4aeb9dbab79844a89da9d9f71388ea62feed942aeb3aa7fc5f1ff",
+      "hash": "cfa3386e2f6697498dffb59b97473bf0fa1479270c6eb832dca5495552ff9d7d",
       "addon": "PluribusCore",
       "lang": "lua",
-      "bytes": 11654,
-      "lines": 425,
+      "bytes": 4246,
+      "lines": 142,
       "summary": "Cross-Addon Compatibility Matrix — Tests that all addons work together without conflicts",
       "globals": [
         "PluribusCompatibilityMatrix"
@@ -15,86 +15,7 @@
       "events": [],
       "slashCommands": [],
       "tags": [],
-      "symbols": [
-        {
-          "name": "IsWidgetObject",
-          "startLine": 141,
-          "endLine": 144,
-          "local": 1
-        },
-        {
-          "name": "CompatibilityMatrix:RegisterNamespace",
-          "startLine": 145,
-          "endLine": 150,
-          "local": 0
-        },
-        {
-          "name": "SafeIsAddOnLoaded",
-          "startLine": 151,
-          "endLine": 159,
-          "local": 1
-        },
-        {
-          "name": "CompatibilityMatrix:Initialize",
-          "startLine": 160,
-          "endLine": 169,
-          "local": 0
-        },
-        {
-          "name": "CompatibilityMatrix:PerformFullCheck",
-          "startLine": 170,
-          "endLine": 188,
-          "local": 0
-        },
-        {
-          "name": "CompatibilityMatrix:CheckAddonLoadStatus",
-          "startLine": 189,
-          "endLine": 220,
-          "local": 0
-        },
-        {
-          "name": "CompatibilityMatrix:CheckNamespaceIsolation",
-          "startLine": 221,
-          "endLine": 276,
-          "local": 0
-        },
-        {
-          "name": "CompatibilityMatrix:CheckEventConflicts",
-          "startLine": 277,
-          "endLine": 307,
-          "local": 0
-        },
-        {
-          "name": "CompatibilityMatrix:CheckCoreDependency",
-          "startLine": 308,
-          "endLine": 340,
-          "local": 0
-        },
-        {
-          "name": "CompatibilityMatrix:PrintSummary",
-          "startLine": 341,
-          "endLine": 368,
-          "local": 0
-        },
-        {
-          "name": "CompatibilityMatrix:TestSpecificInteraction",
-          "startLine": 369,
-          "endLine": 394,
-          "local": 0
-        },
-        {
-          "name": "CompatibilityMatrix:GetCompatibilityReport",
-          "startLine": 395,
-          "endLine": 405,
-          "local": 0
-        },
-        {
-          "name": "CompatibilityMatrix:ExportReport",
-          "startLine": 406,
-          "endLine": 425,
-          "local": 0
-        }
-      ]
+      "symbols": []
     },
     "PluribusCore/Core/CharacterManager.lua": {
       "hash": "5444a97db9b55f08dd7acb417b335db964e3549c941f89ce739dae4b6f5730dd",
@@ -339,7 +260,7 @@
       ]
     },
     "PluribusCore/Core/Constants.lua": {
-      "hash": "40b2d80c5634aa7a984504a2b19467c31e63b8ca1074e78742d1767e7be8d321",
+      "hash": "fcea8d3a16c3178144601c17e081851a4c91aaff56dfc6c2e6cb8f0b68d9cdb9",
       "addon": "PluribusCore",
       "lang": "lua",
       "bytes": 1877,

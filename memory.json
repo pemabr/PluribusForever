@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-04T19:16:15.155Z",
+  "updatedAt": "2026-12-04T19:36:50.741Z",
   "lessons": [
     {
       "id": "inv-lua51",
@@ -100,13 +100,35 @@
       "solutionPattern": "Harden CompatibilityMatrix namespace isolation by building a per-check effective allowlist from allowedGlobals, addons, PLURIBUS_FEATURES, PluribusAddonManager.addons, and loaded WoW addons, guarding widget/table inspect",
       "issueNumber": 5,
       "updatedAt": "2026-12-04T19:16:12.019Z"
+    },
+    {
+      "id": "issue-7",
+      "kind": "solved_fix",
+      "addons": [
+        "PluribusDB",
+        "PluribusCore"
+      ],
+      "files": [
+        "PluribusCore/CompatibilityMatrix.lua"
+      ],
+      "symbols": [
+        "IsUnitInHealRange",
+        "PluribusHealDecursive:IsUnitInHealRange",
+        "HiveHealBot",
+        "PluribusDB"
+      ],
+      "summary": "Implement CompatibilityMatrix:CheckNamespaceIsolation() to satisfy test requirements and harden namespace isolation, ensuring all-caps global namespace safety and allowed globals validation.",
+      "rootCause": "Implement CompatibilityMatrix:CheckNamespaceIsolation() to satisfy test requirements and harden namespace isolation, ensuring all-caps global namespace safety and allowed globals validation.",
+      "solutionPattern": "Implement CompatibilityMatrix:CheckNamespaceIsolation() to satisfy test requirements and harden namespace isolation, ensuring all-caps global namespace safety and allowed globals validation.",
+      "issueNumber": 7,
+      "updatedAt": "2026-12-04T19:36:47.987Z"
     }
   ],
   "auditedFiles": {},
   "stats": {
-    "totalTokensSavedEstimate": 210525,
-    "fileLocateCallsSkipped": 2,
+    "totalTokensSavedEstimate": 343429,
+    "fileLocateCallsSkipped": 3,
     "unchangedFilesSkipped": 0,
-    "lessonsRecorded": 1
+    "lessonsRecorded": 2
   }
 }
