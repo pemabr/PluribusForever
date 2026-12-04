@@ -29,7 +29,7 @@ jobs:
   # Job 1: Overlay latest DB/NavMesh from `new_db`, validate TOCs, build per-addon ZIPs, detect changed addons & channel
   prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     outputs:
       tag: ${{ steps.pkg.outputs.tag }}
       version: ${{ steps.pkg.outputs.version }}

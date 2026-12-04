@@ -151,6 +151,7 @@ export function createEmptyBudgetState(now = new Date(), catalog = DEFAULT_MODEL
     pacificDay: getPacificDayKey(now),
     updatedAt: now.toISOString(),
     models,
+    paidModels: {},
     history: [], // Rolling summary of last 14 PT days
     runsToday: 0,
     solvedIssuesToday: 0,
@@ -186,6 +187,7 @@ export function normalizeBudgetState(rawState, now = new Date(), catalog = DEFAU
     }
     const fresh = createEmptyBudgetState(now, catalog);
     fresh.history = history;
+    fresh.auditCursor = Number(state.auditCursor) || 0;
     // Preserve learned observedDailyCap from previous days if tighter than default
     for (const [mId, prevBucket] of Object.entries(state.models || {})) {
       if (fresh.models[mId] && prevBucket.observedDailyCap) {
@@ -196,6 +198,7 @@ export function normalizeBudgetState(rawState, now = new Date(), catalog = DEFAU
   }
 
   state.models = state.models || {};
+  state.paidModels = state.paidModels || {};
   const cutoffMs = now.getTime() - 60_000;
   for (const modelId of Object.keys(catalog)) {
     if (!state.models[modelId]) {
@@ -352,6 +355,60 @@ export function recordUsage(state, modelId, usageMetadata = {}, now = new Date()
 }
 
 /**
+ * Record paid escalation token usage separately so it never counts against free-tier daily caps.
+ */
+export function recordPaidUsage(state, modelId, usageMetadata = {}, now = new Date()) {
+  state.paidModels = state.paidModels || {};
+  if (!state.paidModels[modelId]) {
+    state.paidModels[modelId] = {
+      requestsToday: 0,
+      promptTokensToday: 0,
+      outputTokensToday: 0,
+      thoughtTokensToday: 0,
+      totalTokensToday: 0,
+    };
+  }
+  const b = state.paidModels[modelId];
+  const prompt = Math.max(0, Number(usageMetadata.promptTokenCount) || 0);
+  const output = Math.max(0, Number(usageMetadata.candidatesTokenCount) || 0);
+  const thoughts = Math.max(0, Number(usageMetadata.thoughtsTokenCount) || 0);
+  const total = Math.max(prompt + output + thoughts, Number(usageMetadata.totalTokenCount) || 0);
+
+  b.requestsToday += 1;
+  b.promptTokensToday += prompt;
+  b.outputTokensToday += output;
+  b.thoughtTokensToday += thoughts;
+  b.totalTokensToday += total;
+  state.updatedAt = now.toISOString();
+  return b;
+}
+
+/**
+ * Mark a paid escalation model as quota-exhausted for the current Pacific Time day
+ * so workflows pause/skip paid escalation cleanly without failing.
+ */
+export function recordPaidQuotaExhausted(state, modelId, errorMessage = "", now = new Date()) {
+  state.paidModels = state.paidModels || {};
+  if (!state.paidModels[modelId]) {
+    state.paidModels[modelId] = {
+      requestsToday: 0,
+      promptTokensToday: 0,
+      outputTokensToday: 0,
+      thoughtTokensToday: 0,
+      totalTokensToday: 0,
+    };
+  }
+  state.paidModels[modelId].dailyExhausted = true;
+  state.paidModels[modelId].lastError = String(errorMessage || "Paid quota reached").slice(0, 240);
+  state.updatedAt = now.toISOString();
+  return state.paidModels[modelId];
+}
+
+export function isPaidModelExhausted(state, modelId) {
+  return Boolean(state?.paidModels?.[modelId]?.dailyExhausted);
+}
+
+/**
  * Record HTTP 429 / RESOURCE_EXHAUSTED error, distinguishing per-minute bursts from daily caps.
  */
 export function recordRateLimit(state, modelId, errorMessage = "", retryAfterSec = null, now = new Date()) {
@@ -438,6 +495,19 @@ export function formatBudgetMarkdown(state, now = new Date(), catalog = DEFAULT_
     );
   }
   lines.push("");
+  const paidEntries = Object.entries(state.paidModels || {}).filter(
+    ([, b]) => (b?.requestsToday || 0) > 0 || b?.dailyExhausted
+  );
+  if (paidEntries.length > 0) {
+    lines.push("#### Paid Escalation Usage (Separate Paid API Key)");
+    for (const [mId, b] of paidEntries) {
+      const statusSuffix = b.dailyExhausted ? " · **Quota Reached (Paused)**" : "";
+      lines.push(
+        `- \`${mId}\`: **${b.requestsToday || 0}** request(s) · **${(b.totalTokensToday || 0).toLocaleString("en-US")}** total tokens (thoughts: ${(b.thoughtTokensToday || 0).toLocaleString("en-US")})${statusSuffix}`
+      );
+    }
+    lines.push("");
+  }
   lines.push(
     `Issues solved today: **${state.solvedIssuesToday || 0}** · Proactive audits today: **${state.proactiveRunsToday || 0}**`
   );

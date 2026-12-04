@@ -90,6 +90,33 @@ export function selectModelRoute(
         reason: "End-of-day proactive scan fallback to Hydrogen LOW",
       },
     ];
+  } else if (task === "continuous_audit") {
+    // Use Hydrogen MEDIUM when ample free quota remains for deep bug/perf detection; drop to Flash-Lite when <35% to protect solver budget
+    if (stdPct >= 35) {
+      candidates = [
+        {
+          tier: 2,
+          model: stdModel,
+          thinkingLevel: THINKING_LEVELS.MEDIUM,
+          reason: `Continuous audit routed to ${stdModel} MEDIUM (${stdPct}% free quota available)`,
+        },
+        {
+          tier: 1,
+          model: liteModel,
+          thinkingLevel: THINKING_LEVELS.HIGH,
+          reason: "Continuous audit fallback to high-quota Flash-Lite",
+        },
+      ];
+    } else {
+      candidates = [
+        {
+          tier: 1,
+          model: liteModel,
+          thinkingLevel: THINKING_LEVELS.HIGH,
+          reason: `Preserving Hydrogen quota (${stdPct}% left) — continuous audit routed to Flash-Lite HIGH`,
+        },
+      ];
+    }
   } else {
     // Coding / Solving / Fixing tasks
     const isCritical = priority === "critical";

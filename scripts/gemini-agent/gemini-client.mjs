@@ -1,6 +1,14 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
-import { canSpend, recordUsage, recordRateLimit, getModelCatalog } from "./budget.mjs";
+import {
+  canSpend,
+  recordUsage,
+  recordPaidUsage,
+  recordPaidQuotaExhausted,
+  recordRateLimit,
+  getModelCatalog,
+} from "./budget.mjs";
 import { selectModelRoute } from "./router.mjs";
+import { buildPaidNeonRequestConfig, classifyPaidApiError } from "./checkpoint.mjs";
 
 const THINKING_ENUM_MAP = {
   MINIMAL: ThinkingLevel.MINIMAL,
@@ -12,6 +20,21 @@ const THINKING_ENUM_MAP = {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withCallTimeout(promise, timeoutMs, label = "Gemini API call") {
+  if (!timeoutMs || timeoutMs <= 0) return promise;
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`);
+      err.code = "CALL_TIMEOUT";
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 function parseRetryAfterSec(err) {
@@ -38,11 +61,29 @@ export function createGeminiClient(apiKey = process.env.GEMINI_API_KEY) {
 }
 
 /**
+ * Creates a separate Gemini client backed by the paid escalation token (`GEMINI_PAID_API_KEY`).
+ * Returns `null` when no paid token is configured so the free-tier workflow still runs cleanly.
+ */
+export function createPaidGeminiClient(apiKey = process.env.GEMINI_PAID_API_KEY) {
+  const trimmed = String(apiKey || "").trim();
+  if (!trimmed) return null;
+  return new GoogleGenAI({
+    apiKey: trimmed,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+}
+
+/**
  * Execute a structured JSON or text generation call with:
  * - Pre-flight `ai.models.countTokens` estimation
  * - Automatic task-based model selection (`router.mjs`)
  * - Exact token accounting (`budget.mjs`)
  * - Graceful 429 cooldown wait or automatic cascade to next free-tier model
+ * - Optional per-call timeout guard so a stalled request never burns the whole runner clock
  */
 export async function generateWithBudget({
   ai,
@@ -54,6 +95,7 @@ export async function generateWithBudget({
   systemInstruction,
   contents,
   responseSchema = null,
+  timeoutMs = 12 * 60_000,
   env = process.env,
 }) {
   const catalog = getModelCatalog(env);
@@ -79,14 +121,17 @@ export async function generateWithBudget({
 
   for (const choice of route) {
     const modelId = choice.model;
-    const cfg = catalog[modelId];
 
     // Pre-flight exact token count (free endpoint on Gemini API)
     try {
-      const countRes = await ai.models.countTokens({
-        model: modelId,
-        contents,
-      });
+      const countRes = await withCallTimeout(
+        ai.models.countTokens({
+          model: modelId,
+          contents,
+        }),
+        30_000,
+        `countTokens(${modelId})`
+      );
       if (countRes && typeof countRes.totalTokens === "number") {
         estimatedTokens = countRes.totalTokens + 2000;
       }
@@ -129,11 +174,15 @@ export async function generateWithBudget({
 
     for (let retry = 0; retry < 2; retry++) {
       try {
-        const response = await ai.models.generateContent({
-          model: modelId,
-          contents,
-          config: requestConfig,
-        });
+        const response = await withCallTimeout(
+          ai.models.generateContent({
+            model: modelId,
+            contents,
+            config: requestConfig,
+          }),
+          timeoutMs,
+          `generateContent(${modelId})`
+        );
 
         const text = (response.text ?? "").trim();
         const usage = response.usageMetadata || {
@@ -160,6 +209,11 @@ export async function generateWithBudget({
         lastError = err;
         const msg = String(err?.message || err || "");
         const status = err?.status || err?.code;
+
+        if (err?.code === "CALL_TIMEOUT") {
+          console.warn(`[Router] ${msg}; cascading/stopping current attempt.`);
+          break;
+        }
 
         if (status === 429 || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) {
           const retrySec = parseRetryAfterSec(err);
@@ -199,3 +253,136 @@ export async function generateWithBudget({
 
   throw lastError || new Error("No available Gemini free-tier model succeeded.");
 }
+
+/**
+ * Paid Escalation Call — strictly reserved for retrying hard issues that have already failed
+ * multiple free-tier solving attempts. Defaults to `gemini-4-neon` on `ThinkingLevel.XHIGH`
+ * (maximum reasoning depth) using the separate paid `GEMINI_PAID_API_KEY`.
+ */
+export async function generateWithPaidModel({
+  paidAi,
+  budgetState,
+  model = process.env.GEMINI_PAID_MODEL || "gemini-4-neon",
+  thinkingLevel = "XHIGH",
+  systemInstruction,
+  contents,
+  responseSchema = null,
+  timeoutMs = 18 * 60_000,
+}) {
+  if (!paidAi) {
+    throw new Error("Paid Gemini client is not configured (GEMINI_PAID_API_KEY missing).");
+  }
+
+  const built = buildPaidNeonRequestConfig({
+    model,
+    thinkingLevel,
+    systemInstruction,
+    responseSchema,
+  });
+  const modelId = built.modelId;
+  const normalizedLevel = built.thinkingLevel;
+  const requestConfig = {
+    ...built.config,
+    thinkingConfig: {
+      thinkingLevel: THINKING_ENUM_MAP[normalizedLevel] || THINKING_ENUM_MAP.HIGH,
+    },
+  };
+
+  console.log(`[Paid Escalation] Calling ${modelId} (thinking=${normalizedLevel}, paid token)...`);
+
+  let lastError = null;
+  for (let retry = 0; retry < 3; retry++) {
+    try {
+      const response = await withCallTimeout(
+        paidAi.models.generateContent({
+          model: modelId,
+          contents,
+          config: requestConfig,
+        }),
+        timeoutMs,
+        `paid generateContent(${modelId})`
+      );
+
+      const text = (response.text ?? "").trim();
+      const usage = response.usageMetadata || {
+        promptTokenCount: 0,
+        candidatesTokenCount: Math.ceil(text.length / 4),
+        totalTokenCount: Math.ceil(text.length / 4),
+      };
+      if (budgetState) {
+        recordPaidUsage(budgetState, modelId, usage, new Date());
+      }
+
+      let parsed = null;
+      if (responseSchema) {
+        parsed = JSON.parse(text || "{}");
+      }
+
+      return {
+        model: modelId,
+        tier: "paid",
+        thinkingLevel: normalizedLevel,
+        text,
+        parsed,
+        usage,
+      };
+    } catch (err) {
+      lastError = err;
+      const msg = String(err?.message || err || "");
+      const status = err?.status || err?.code;
+
+      if (err?.code === "CALL_TIMEOUT") {
+        throw err;
+      }
+
+      const kind = classifyPaidApiError(err);
+      if (kind === "PAID_KEY_UNAVAILABLE") {
+        const keyErr = new Error(`Paid API key unavailable or invalid for ${modelId}: ${msg.slice(0, 200)}`);
+        keyErr.code = "PAID_KEY_UNAVAILABLE";
+        throw keyErr;
+      }
+
+      const isDailyOrBillingQuota =
+        msg.toLowerCase().includes("perday") ||
+        msg.toLowerCase().includes("per_day") ||
+        msg.toLowerCase().includes("daily") ||
+        msg.toLowerCase().includes("billing") ||
+        msg.toLowerCase().includes("spending");
+
+      if (kind === "PAID_QUOTA_EXHAUSTED") {
+        if (!isDailyOrBillingQuota && retry === 0) {
+          const retrySec = parseRetryAfterSec(err);
+          const waitSec = retrySec ? Math.min(45, retrySec) : 10;
+          console.warn(`[Paid Escalation] Transient rate limit on ${modelId}; retrying once in ${waitSec}s...`);
+          await sleep(waitSec * 1000);
+          continue;
+        }
+        if (budgetState) {
+          recordPaidQuotaExhausted(budgetState, modelId, msg, new Date());
+        }
+        const quotaErr = new Error(`Paid quota reached for ${modelId}: ${msg.slice(0, 200)}`);
+        quotaErr.code = "PAID_QUOTA_EXHAUSTED";
+        throw quotaErr;
+      }
+
+      if (status === 503 || status === 500 || msg.includes("503") || msg.includes("UNAVAILABLE")) {
+        if (retry < 2) {
+          const waitSec = (retry + 1) * 8;
+          console.warn(`[Paid Escalation] Transient ${status || "error"} on ${modelId}; retrying in ${waitSec}s...`);
+          await sleep(waitSec * 1000);
+          continue;
+        }
+      }
+
+      if (err instanceof SyntaxError && retry === 0) {
+        console.warn(`[Paid Escalation] Invalid JSON from ${modelId}, retrying once...`);
+        continue;
+      }
+
+      throw err;
+    }
+  }
+
+  throw lastError || new Error(`Paid escalation call to ${modelId} failed.`);
+}
+

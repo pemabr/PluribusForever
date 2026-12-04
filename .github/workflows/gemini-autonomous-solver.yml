@@ -17,6 +17,11 @@ on:
           - "alpha"
           - "beta"
           - "release"
+      force_paid_neon:
+        description: "Optional: skip free-tier retries and escalate immediately to paid gemini-4-neon (XHIGH)"
+        required: false
+        type: boolean
+        default: false
   schedule:
     # Regular autonomous queue worker every 2 hours + dedicated Pacific Time end-of-day quota sweeps
     # (04:30 & 05:30 UTC = 20:30 & 21:30 PST / 21:30 & 22:30 PDT, ~2-3h before PT midnight reset)
@@ -35,7 +40,8 @@ concurrency:
 jobs:
   solve:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Generous 60m ceiling paired with 45m soft checkpoint handoff so issues NEVER get abandoned mid-solve
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -61,26 +67,72 @@ jobs:
             git show origin/pluribus-ai-state:budget.json > .ai-state/budget.json 2>/dev/null || true
           fi
 
-      - name: Solve highest-priority issue (or promote release channel / run end-of-day audit)
+      - name: Solve highest-priority issue (free tier first, paid gemini-4-neon XHIGH retry, auto-checkpoint handoff)
         id: solver
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_PAID_API_KEY: ${{ secrets.GEMINI_PAID_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           REPO_ROOT: ${{ github.workspace }}
           ISSUE_NUMBER: ${{ github.event.inputs.issue_number || '' }}
           PROMOTE_CHANNEL: ${{ github.event.inputs.promote_channel || '' }}
+          FORCE_PAID_NEON: ${{ github.event.inputs.force_paid_neon || 'false' }}
           BUDGET_STATE_FILE: ${{ github.workspace }}/.ai-state/budget.json
+          ACTIVE_ISSUE_FILE: ${{ github.workspace }}/.ai-state/active-issue.txt
+          SOLVER_SOFT_TIMEOUT_MIN: ${{ vars.SOLVER_SOFT_TIMEOUT_MIN || '45' }}
+          SOLVER_MIN_HEADROOM_MIN: ${{ vars.SOLVER_MIN_HEADROOM_MIN || '10' }}
+          SOLVER_FREE_MAX_ATTEMPTS: ${{ vars.SOLVER_FREE_MAX_ATTEMPTS || '3' }}
+          SOLVER_PAID_MAX_ATTEMPTS: ${{ vars.SOLVER_PAID_MAX_ATTEMPTS || '2' }}
+          ALLOW_PAID_ON_AUTO_AUDIT: ${{ vars.ALLOW_PAID_ON_AUTO_AUDIT || 'false' }}
           GEMINI_LITE_MODEL: ${{ vars.GEMINI_LITE_MODEL || '' }}
           GEMINI_STD_MODEL: ${{ vars.GEMINI_STD_MODEL || '' }}
           GEMINI_DEEP_MODEL: ${{ vars.GEMINI_DEEP_MODEL || '' }}
+          GEMINI_PAID_MODEL: ${{ vars.GEMINI_PAID_MODEL || 'gemini-4-neon' }}
           GEMINI_MODEL_TIERS_JSON: ${{ vars.GEMINI_MODEL_TIERS_JSON || '' }}
         run: node scripts/gemini-agent/solve.mjs
 
-      - name: Commit, tag, push verified fix, sync new_navmesh, and trigger release pipeline
+      - name: Push WIP branch checkpoint on pause (quota exhausted / time budget)
+        if: steps.solver.outputs.wip_saved == 'true' && steps.solver.outputs.wip_branch != ''
+        env:
+          WIP_BRANCH: ${{ steps.solver.outputs.wip_branch }}
+          WIP_ISSUE: ${{ steps.solver.outputs.wip_issue_number }}
+          WIP_REASON: ${{ steps.solver.outputs.wip_reason }}
+        run: |
+          git config user.name "pluribus-gemini-bot[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Stage partial addon/tool progress + temporary in-branch handoff notes (NEVER touches main!)
+          git add Pluribus* tools/ .ai-wip/ 2>/dev/null || git add .ai-wip/
+          if ! git diff --cached --quiet; then
+            git commit -m "wip(#${WIP_ISSUE}): save progress checkpoint (${WIP_REASON}) [skip ci]"
+          fi
+          git push origin "HEAD:refs/heads/${WIP_BRANCH}" || git push --force-with-lease origin "HEAD:refs/heads/${WIP_BRANCH}"
+
+      - name: Seamlessly continue checkpointed issue in a fresh runner
+        if: steps.solver.outputs.handoff == 'true' && steps.solver.outputs.handoff_issue_number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HANDOFF_ISSUE: ${{ steps.solver.outputs.handoff_issue_number }}
+          FORCE_PAID: ${{ github.event.inputs.force_paid_neon || 'false' }}
+        run: |
+          echo "Dispatching fresh continuation runner for checkpointed issue #${HANDOFF_ISSUE}..."
+          gh workflow run gemini-autonomous-solver.yml --ref main -f issue_number="$HANDOFF_ISSUE" -f force_paid_neon="$FORCE_PAID"
+
+      - name: Release in-progress lock if workflow failed or was cancelled
+        if: failure() || cancelled()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.inputs.issue_number || '' }}
+          ACTIVE_ISSUE_FILE: ${{ github.workspace }}/.ai-state/active-issue.txt
+        run: node scripts/gemini-agent/solve.mjs --recover-stale
+
+      - name: Cleanly remove .ai-wip/, merge WIP branch to main, tag, push, and trigger release pipeline
         if: steps.solver.outputs.solved == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WIP_BRANCH: ${{ steps.solver.outputs.wip_branch }}
           RELEASE_TAG: ${{ steps.solver.outputs.tag }}
           RELEASE_CHANNEL: ${{ steps.solver.outputs.channel }}
           COMMIT_MSG: ${{ steps.solver.outputs.commit_message }}
@@ -88,17 +140,51 @@ jobs:
           git config user.name "pluribus-gemini-bot[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Stage ONLY addon directories and tools (never .ai-state or workflows)
-          git add Pluribus* tools/ 2>/dev/null || git add Pluribus*
-          if git diff --cached --quiet; then
-            echo "No staged changes to commit."
-            exit 0
-          fi
+          # Strictly remove any temporary in-branch handoff notes BEFORE committing & merging to main
+          git rm -rf --ignore-unmatch .ai-wip 2>/dev/null || true
+          rm -rf .ai-wip
 
-          git commit -m "$COMMIT_MSG"
-          git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG ($RELEASE_CHANNEL): $COMMIT_MSG"
-          git push origin HEAD
-          git push origin "$RELEASE_TAG"
+          # Stage ONLY addon directories and tools (never .ai-state, .ai-wip, or workflows)
+          git add Pluribus* tools/ 2>/dev/null || git add Pluribus*
+
+          if [ -n "$WIP_BRANCH" ]; then
+            if ! git diff --cached --quiet; then
+              git commit -m "$COMMIT_MSG"
+            fi
+
+            # Safety assertion: .ai-wip MUST NOT exist before merging to main
+            if [ -e .ai-wip ] || [ -n "$(git ls-files .ai-wip)" ]; then
+              echo "ERROR: .ai-wip was not cleanly removed before merge!"
+              exit 1
+            fi
+
+            git fetch origin main
+            git checkout -B main origin/main
+            git merge --no-ff "$WIP_BRANCH" -m "$COMMIT_MSG"
+
+            # Double-check .ai-wip is completely absent on main after merge
+            if [ -e .ai-wip ] || [ -n "$(git ls-files .ai-wip)" ]; then
+              echo "ERROR: .ai-wip leaked onto main!"
+              exit 1
+            fi
+
+            git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG ($RELEASE_CHANNEL): $COMMIT_MSG"
+            git push origin main || (git pull --rebase origin main && git push origin main)
+            git push origin "$RELEASE_TAG"
+
+            # Clean up merged temporary WIP branch
+            git push origin --delete "$WIP_BRANCH" 2>/dev/null || true
+            git branch -D "$WIP_BRANCH" 2>/dev/null || true
+          else
+            if git diff --cached --quiet; then
+              echo "No staged changes to commit."
+              exit 0
+            fi
+            git commit -m "$COMMIT_MSG"
+            git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG ($RELEASE_CHANNEL): $COMMIT_MSG"
+            git push origin HEAD
+            git push origin "$RELEASE_TAG"
+          fi
 
           # Trigger CurseForge & GitHub release workflow (alpha/beta auto-deploy; stable release awaits your approval!)
           gh workflow run release-curseforge.yml --ref "$RELEASE_TAG" -f tag="$RELEASE_TAG"

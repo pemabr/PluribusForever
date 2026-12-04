@@ -76,12 +76,12 @@ export function buildFailureIssuePayload({
   const sections = [
     CI_ISSUE_MARKER,
     `Automated verification failed in **${workflowName}** on branch \`${refName}\` (commit \`${shortSha}\`).`,
-    runUrl ? `- **Workflow Run:** ${runUrl}` : "",
+    runUrl ? `- **Workflow Run:** ${runUrl}` : null,
     `- **Failed Check(s):** ${failedChecks.map((c) => `\`${c}\``).join(", ")}`,
-    affectedAddons.length ? `- **Detected Addon(s):** ${affectedAddons.map((a) => `\`${a}\``).join(", ")}` : "",
+    affectedAddons.length ? `- **Detected Addon(s):** ${affectedAddons.map((a) => `\`${a}\``).join(", ")}` : null,
     "",
     "### Failure Output",
-  ].filter(Boolean);
+  ].filter((line) => line !== null);
 
   for (const [name, content] of Object.entries(logExcerpts)) {
     const trimmed = String(content || "").trim().slice(-3200);
