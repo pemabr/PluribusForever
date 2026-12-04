@@ -1,30 +1,22 @@
 {
   "version": 1,
   "pacificDay": "2026-12-04",
-  "updatedAt": "2026-12-04T21:16:36.261Z",
+  "updatedAt": "2026-12-04T21:37:06.683Z",
   "models": {
     "gemini-3.1-flash-lite": {
-      "requestsToday": 28,
-      "promptTokensToday": 1006272,
-      "outputTokensToday": 334207,
-      "thoughtTokensToday": 92263,
-      "totalTokensToday": 1432742,
+      "requestsToday": 30,
+      "promptTokensToday": 1077112,
+      "outputTokensToday": 366587,
+      "thoughtTokensToday": 92619,
+      "totalTokensToday": 1536318,
       "recentCalls": [
         {
-          "ts": 1796418967263,
-          "tokens": 73714
-        },
-        {
-          "ts": 1796418971788,
-          "tokens": 58270
-        },
-        {
-          "ts": 1796418995412,
-          "tokens": 94196
+          "ts": 1796420221529,
+          "tokens": 51811
         }
       ],
       "cooldownUntil": 0,
-      "dailyExhausted": false,
+      "dailyExhausted": true,
       "observedDailyCap": null,
       "lastError": null
     },
@@ -76,7 +68,7 @@
       }
     }
   ],
-  "runsToday": 15,
+  "runsToday": 16,
   "solvedIssuesToday": 2,
   "proactiveRunsToday": 0,
   "auditCursor": 6
