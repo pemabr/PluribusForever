@@ -1,17 +1,15 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-04T19:36:50.739Z",
+  "updatedAt": "2026-12-04T19:49:41.114Z",
   "files": {
     "PluribusCore/CompatibilityMatrix.lua": {
-      "hash": "cfa3386e2f6697498dffb59b97473bf0fa1479270c6eb832dca5495552ff9d7d",
+      "hash": "f14522b8a4b1a92ecd1bccb343fd85cb3d8692b158429a276de19570df247e84",
       "addon": "PluribusCore",
       "lang": "lua",
-      "bytes": 4246,
+      "bytes": 4194,
       "lines": 142,
       "summary": "Cross-Addon Compatibility Matrix — Tests that all addons work together without conflicts",
-      "globals": [
-        "PluribusCompatibilityMatrix"
-      ],
+      "globals": [],
       "events": [],
       "slashCommands": [],
       "tags": [],
@@ -260,7 +258,7 @@
       ]
     },
     "PluribusCore/Core/Constants.lua": {
-      "hash": "fcea8d3a16c3178144601c17e081851a4c91aaff56dfc6c2e6cb8f0b68d9cdb9",
+      "hash": "88748206942a94dc1cccbcbb43929a31f572fd35693e2078fb39571daa1bf050",
       "addon": "PluribusCore",
       "lang": "lua",
       "bytes": 1877,
