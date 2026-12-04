@@ -1350,6 +1350,65 @@ test("Context builder pins forceFullFiles without starving late files, and patch
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test("Context slicer finds deep-in-file body identifiers & line ranges with priority-first budget, and loads full files in paid mode", async () => {
+  const { buildOrUpdateCodeIndex, buildTargetedFilesContext } = await import("./memory-index.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pluribus-deep-slice-"));
+  fs.mkdirSync(path.join(tmp, "PluribusRaid", "Modules"), { recursive: true });
+
+  // Build a ~55KB file with many top functions and the real bug buried at lines 1050+
+  const topBlocks = Array.from({ length: 12 }, (_, idx) => {
+    const body = Array.from({ length: 80 }, (__, j) => `\tlocal noise_${idx}_${j} = ${j}`).join("\n");
+    return `function HiveRaid:TopHelper${idx}()\n${body}\n\treturn ${idx}\nend\n`;
+  }).join("\n");
+  const deepBugBlock = [
+    "function HiveRaid:CreateMarkerBar()",
+    "\tlocal worldPinButtons = {}",
+    "\t-- protected call deep in file",
+    "\tlocal markerMacro = '/tm 8'",
+    "\treturn worldPinButtons, markerMacro",
+    "end",
+    "",
+  ].join("\n");
+
+  const rel = "PluribusRaid/Modules/HiveRaidTools.lua";
+  fs.writeFileSync(path.join(tmp, rel), `${topBlocks}\n${deepBugBlock}`, "utf8");
+  const { index } = buildOrUpdateCodeIndex(tmp);
+
+  // Even when query mentions ONLY an identifier inside the function body (not the function name!),
+  // and budget is tight, priority-first slicing MUST include the deep function verbatim!
+  const sliced = buildTargetedFilesContext(tmp, [rel], {
+    index,
+    queryText: "Fix combat lockdown hazard on worldPinButtons in HiveRaidTools.lua",
+    maxTotalChars: 22_000,
+    fullFileThreshold: 14_000,
+  });
+  assert.equal(sliced.slicedFilesCount, 1);
+  assert.match(sliced.text, /function HiveRaid:CreateMarkerBar\(\)/);
+  assert.match(sliced.text, /local worldPinButtons = \{\}/);
+
+  // Real repo check: paid thresholds (fullFileThreshold=90_000, maxTotalChars=280_000) MUST render both
+  // HiveRaidTools.lua and HiveHealBot.lua 100% verbatim in FULL (zero slicing!)
+  const realIdx = buildOrUpdateCodeIndex(REPO_ROOT).index;
+  const paidCtx = buildTargetedFilesContext(
+    REPO_ROOT,
+    ["PluribusRaid/Modules/HiveRaidTools.lua", "PluribusHealer/Modules/HiveHealBot.lua"],
+    {
+      index: realIdx,
+      queryText: "CreateMarkerBar UpdateAllTilesVisuals",
+      maxTotalChars: 280_000,
+      fullFileThreshold: 90_000,
+      forceFullFiles: ["PluribusRaid/Modules/HiveRaidTools.lua", "PluribusHealer/Modules/HiveHealBot.lua"],
+    }
+  );
+  assert.equal(paidCtx.slicedFilesCount, 0);
+  assert.match(paidCtx.text, /=== FILE: PluribusRaid\/Modules\/HiveRaidTools\.lua \(FULL\) ===/);
+  assert.match(paidCtx.text, /=== FILE: PluribusHealer\/Modules\/HiveHealBot\.lua \(FULL\) ===/);
+  assert.match(paidCtx.text, /CreateMarkerBar/);
+  assert.match(paidCtx.text, /UpdateAllTilesVisuals/);
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 
 
 

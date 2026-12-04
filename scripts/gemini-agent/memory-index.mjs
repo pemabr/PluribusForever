@@ -617,14 +617,117 @@ function mergeLineRanges(ranges, totalLines) {
   return merged;
 }
 
+const BODY_SCAN_STOPWORDS = new Set([
+  "function",
+  "return",
+  "elseif",
+  "local",
+  "string",
+  "number",
+  "table",
+  "boolean",
+  "createframe",
+  "uiparent",
+  "pluribus",
+  "pluribuscore",
+  "pluribusdb",
+  "pluribusraid",
+  "pluribushealer",
+  "pluribusnavigation",
+  "pluribuseconomy",
+  "pluribusgear",
+  "pluribusguild",
+  "pluribusinventory",
+  "pluribusloot",
+  "pluribustooltips",
+  "failed",
+  "failure",
+  "error",
+  "errors",
+  "issue",
+  "module",
+  "modules",
+  "button",
+  "frame",
+  "frames",
+  "update",
+  "default",
+  "config",
+  "values",
+  "status",
+  "should",
+  "without",
+  "because",
+  "inside",
+  "combat",
+]);
+
+function extractExplicitLineRangesForFile(queryText, rel, baseLower, totalLines) {
+  const ranges = [];
+  const text = String(queryText || "");
+  if (!text) return ranges;
+
+  // 1. Direct `path:start-end` or `File.lua:start-end`
+  const escapedBase = baseLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const fileLineRe = new RegExp(`${escapedBase}[^\\n]{0,60}?(?:lines?\\s*|L|:)(\\d{1,5})(?:\\s*[-–to]+\\s*L?(\\d{1,5}))?`, "gi");
+  let m;
+  while ((m = fileLineRe.exec(text)) !== null) {
+    const start = Number(m[1]);
+    const end = m[2] ? Number(m[2]) : start;
+    if (start >= 1 && start <= totalLines) {
+      ranges.push([Math.max(1, Math.min(start, end)), Math.min(totalLines, Math.max(start, end))]);
+    }
+  }
+
+  // 2. General `lines 591-1135` / `line 697-698` / `L574-L704` mentions when query references this file
+  const mentionsFile =
+    text.toLowerCase().includes(baseLower) ||
+    text.toLowerCase().includes(rel.toLowerCase());
+  if (mentionsFile) {
+    const genericRe = /\b(?:lines?\s*|L)(\d{2,5})\s*[-–]\s*L?(\d{2,5})\b/gi;
+    while ((m = genericRe.exec(text)) !== null) {
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      if (start >= 1 && end >= start && end <= totalLines && end - start <= 700) {
+        ranges.push([start, end]);
+      }
+    }
+  }
+
+  return ranges;
+}
+
+function mergePrioritizedRanges(items, totalLines) {
+  if (!items.length) return [];
+  const clamped = items
+    .map((it) => ({
+      start: Math.max(1, it.start),
+      end: Math.min(totalLines, it.end),
+      priority: it.priority || 1,
+    }))
+    .filter((it) => it.start <= it.end)
+    .sort((a, b) => a.start - b.start);
+
+  const merged = [clamped[0]];
+  for (let i = 1; i < clamped.length; i++) {
+    const cur = clamped[i];
+    const last = merged[merged.length - 1];
+    if (cur.start <= last.end + 8) {
+      last.end = Math.max(last.end, cur.end);
+      last.priority = Math.max(last.priority, cur.priority);
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+
 /**
  * Builds a token-optimized source context for the target files:
- * - Small files (<= `fullFileThreshold` chars) are included verbatim in full.
- * - Large files (> `fullFileThreshold` chars) are sliced cleanly into:
- *     1. File header (module declaration, locals, constants)
- *     2. Compact indexed function Table of Contents (`L120-L185: Foo:Bar`)
- *     3. Exact verbatim source code for matched functions/stack-trace lines (+ padding),
- *        so verbatim `search`/`replace` hunks apply cleanly while cutting 50-85% of input tokens!
+ * - Small files (<= `fullFileThreshold` chars) or `forceFullFiles` are included verbatim in full.
+ * - Large files (> `fullFileThreshold` chars) are sliced cleanly using zero-token symbol + body-identifier
+ *   + line-range scanning, prioritizing matched sections BEFORE header/fallback sections so deep-in-file
+ *   functions (e.g. L591-L1135 or L1150-L1742) are NEVER dropped!
  */
 export function buildTargetedFilesContext(
   repoRoot,
@@ -636,9 +739,19 @@ export function buildTargetedFilesContext(
     fullFileThreshold = 14_000,
     paddingLines = 22,
     forceFullFiles = [],
+    requestedSymbols = [],
   } = {}
 ) {
-  const signals = extractQuerySignals(queryText);
+  const combinedQuery =
+    Array.isArray(requestedSymbols) && requestedSymbols.length > 0
+      ? `${queryText}\n${requestedSymbols.join(" ")}`
+      : queryText;
+  const signals = extractQuerySignals(combinedQuery);
+  const requestedSymSet = new Set(
+    (requestedSymbols || [])
+      .map((s) => String(s || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
   const forceFullSet = new Set(
     (Array.isArray(forceFullFiles) ? forceFullFiles : [...(forceFullFiles || [])])
       .map((p) => normalizeRelPath(p))
@@ -711,66 +824,118 @@ export function buildTargetedFilesContext(
       continue;
     }
 
-    // Smart symbol-level slicing for large files!
+    // Smart zero-token symbol + body-identifier + line-range slicing for large files!
     const lines = content.split(/\r?\n/);
     const totalLines = lines.length;
     const baseLower = path.basename(rel).toLowerCase();
     const explicitLines = signals.baseFileNames.get(baseLower) || new Set();
+    const explicitRanges = extractExplicitLineRangesForFile(combinedQuery, rel, baseLower, totalLines);
+
+    // High-signal identifiers to scan for inside function bodies (catches SetRaidTarget, CheckInteractDistance, worldPinButtons, etc.)
+    const bodyScanTokens = [...signals.identifiers]
+      .filter((tok) => tok.length >= 6 && !BODY_SCAN_STOPWORDS.has(tok) && !/^\d+$/.test(tok))
+      .slice(0, 40);
+
+    const bodyHitLines = [];
+    const symbolBodyHits = new Map();
+    if (bodyScanTokens.length > 0) {
+      for (let i = 0; i < totalLines; i++) {
+        const lowerLine = lines[i].toLowerCase();
+        for (const tok of bodyScanTokens) {
+          if (lowerLine.includes(tok)) {
+            const lineNum = i + 1;
+            bodyHitLines.push(lineNum);
+            // Credit enclosing symbol
+            for (const sym of entry.symbols) {
+              if (lineNum >= sym.startLine && lineNum <= sym.endLine) {
+                symbolBodyHits.set(sym.name, (symbolBodyHits.get(sym.name) || 0) + 1);
+                break;
+              }
+            }
+            break;
+          }
+        }
+        if (bodyHitLines.length >= 24) break;
+      }
+    }
 
     const scoredSyms = entry.symbols.map((sym) => {
       const symLower = sym.name.toLowerCase();
       const leaf = symLower.split(/[:.]/).pop();
       let score = 0;
+      if (requestedSymSet.has(symLower) || (leaf && requestedSymSet.has(leaf))) score += 120;
       if (signals.identifiers.has(symLower)) score += 60;
-      else if (leaf && leaf.length >= 5 && signals.identifiers.has(leaf)) score += 40;
+      else if (leaf && leaf.length >= 5 && signals.identifiers.has(leaf)) score += 45;
       else if (leaf && leaf.length >= 6 && signals.keywords.has(leaf)) score += 18;
       for (const ln of explicitLines) {
         if (ln >= sym.startLine && ln <= sym.endLine) score += 80;
       }
+      for (const [rs, re] of explicitRanges) {
+        if (sym.endLine >= rs && sym.startLine <= re) score += 85;
+      }
+      const bHits = symbolBodyHits.get(sym.name) || 0;
+      if (bHits > 0) score += Math.min(70, 28 + bHits * 12);
       return { ...sym, score };
     });
 
     const hitSyms = scoredSyms.filter((s) => s.score > 0).sort((a, b) => b.score - a.score);
-    const ranges = [[1, Math.min(55, totalLines)]]; // Always include module header / locals
+    const prioritizedRanges = [
+      { start: 1, end: Math.min(55, totalLines), priority: 1 }, // Always consider module header
+    ];
 
     for (const ln of explicitLines) {
-      ranges.push([ln - paddingLines, ln + paddingLines]);
+      prioritizedRanges.push({ start: ln - paddingLines, end: ln + paddingLines, priority: 3 });
+    }
+    for (const [rs, re] of explicitRanges) {
+      // Cap single explicit range window at 220 lines per chunk so it stays focused
+      prioritizedRanges.push({ start: rs - 10, end: Math.min(re + 10, rs + 220), priority: 3 });
+    }
+    for (const ln of bodyHitLines.slice(0, 12)) {
+      prioritizedRanges.push({ start: ln - paddingLines, end: ln + paddingLines, priority: 2.5 });
     }
 
     const pickedSyms = hitSyms.length > 0 ? hitSyms.slice(0, 6) : entry.symbols.slice(0, 5);
     for (const sym of pickedSyms) {
-      const cappedEnd = Math.min(sym.endLine, sym.startLine + 160);
-      ranges.push([sym.startLine - Math.min(10, paddingLines), cappedEnd + Math.min(10, paddingLines)]);
+      const cappedEnd = Math.min(sym.endLine, sym.startLine + 180);
+      prioritizedRanges.push({
+        start: sym.startLine - Math.min(10, paddingLines),
+        end: cappedEnd + Math.min(10, paddingLines),
+        priority: sym.score >= 80 ? 3 : sym.score > 0 ? 2 : 1,
+      });
     }
 
-    const merged = mergeLineRanges(ranges, totalLines);
+    const merged = mergePrioritizedRanges(prioritizedRanges, totalLines);
     const tocLines = entry.symbols
       .slice(0, 45)
       .map((s) => `  L${s.startLine}-L${s.endLine}: ${s.name}`)
       .join("\n");
 
-    const sectionChunks = [
+    const headerChunk = [
       `=== FILE: ${rel} (INDEXED SLICE — ${totalLines} lines total; omitted lines exist intact on disk — NEVER copy '-- [VERBATIM LINES ...]' markers into edits) ===`,
       `-- Symbol Index (${entry.symbols.length} symbols):\n${tocLines}`,
     ];
 
     const perFileBudget = Math.min(
       remainingBudget,
-      Math.max(10_000, Math.floor(remainingBudget / Math.max(1, remainingFiles)))
+      Math.max(14_000, Math.floor(remainingBudget / Math.max(1, remainingFiles)))
     );
-    let fileChars = sectionChunks.join("\n").length;
+    let fileChars = headerChunk.join("\n").length;
 
-    for (const [start, end] of merged) {
-      const sliceText = lines.slice(start - 1, end).join("\n");
-      const block = `-- [VERBATIM LINES ${start}-${end} of ${totalLines}] --\n${sliceText}`;
-      if (fileChars + block.length > perFileBudget && sectionChunks.length > 2) {
-        break;
+    // Priority-first selection: pick highest-priority matched blocks first, THEN sort ascending by line number!
+    const candidatesByPriority = [...merged].sort((a, b) => b.priority - a.priority || a.start - b.start);
+    const chosenBlocks = [];
+    for (const rng of candidatesByPriority) {
+      const sliceText = lines.slice(rng.start - 1, rng.end).join("\n");
+      const block = `-- [VERBATIM LINES ${rng.start}-${rng.end} of ${totalLines}] --\n${sliceText}`;
+      if (fileChars + block.length > perFileBudget && chosenBlocks.length > 0) {
+        continue;
       }
-      sectionChunks.push(block);
+      chosenBlocks.push({ start: rng.start, block });
       fileChars += block.length;
     }
+    chosenBlocks.sort((a, b) => a.start - b.start);
 
-    sectionChunks.push(`=== END FILE: ${rel} ===`);
+    const sectionChunks = [...headerChunk, ...chosenBlocks.map((b) => b.block), `=== END FILE: ${rel} ===`];
     const rendered = sectionChunks.join("\n\n");
     blocks.push(rendered);
     usedChars += rendered.length;

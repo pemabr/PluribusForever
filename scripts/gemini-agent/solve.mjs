@@ -768,11 +768,11 @@ async function solveIssue({
       ? buildTargetedFilesContext(REPO_ROOT, targetFiles, {
           index: codeIndex,
           queryText: queryForContext,
-          maxTotalChars: isPaidPhase ? 180_000 : nextStep.attemptNumber === 1 ? 65_000 : 105_000,
-          fullFileThreshold: isPaidPhase ? 28_000 : 14_000,
-          forceFullFiles: feedbackForcedFiles,
+          maxTotalChars: isPaidPhase ? 280_000 : nextStep.attemptNumber === 1 ? 75_000 : 120_000,
+          fullFileThreshold: isPaidPhase ? 90_000 : 16_000,
+          forceFullFiles: isPaidPhase ? [...new Set([...feedbackForcedFiles, ...targetFiles.slice(0, 4)])] : feedbackForcedFiles,
         })
-      : { text: readFilesContext(targetFiles, isPaidPhase ? 220_000 : 110_000), estimatedTokensSaved: 0, slicedFilesCount: 0 };
+      : { text: readFilesContext(targetFiles, isPaidPhase ? 280_000 : 120_000), estimatedTokensSaved: 0, slicedFilesCount: 0 };
     const filesContext = targetedCtx.text;
     if (targetedCtx.estimatedTokensSaved > 0) {
       runSavings.tokensSaved += targetedCtx.estimatedTokensSaved;
@@ -887,26 +887,30 @@ async function solveIssue({
               },
             };
           } else {
-            // Merge any valid additional target files discovered during planning
-            const extraTargets = (planProposal.targetFiles || []).filter(
+            // Merge any valid additional target files discovered during planning and ALWAYS load
+            // every file referenced by the plan verbatim in FULL for Stage C execution!
+            const planTargetFiles = (planProposal.targetFiles || []).filter(
               (p) => isAllowedEditPath(p) && fs.existsSync(path.join(REPO_ROOT, p))
             );
-            let activeFilesContext = filesContext;
-            if (extraTargets.length > 0) {
-              const mergedTargets = [...new Set([...targetFiles, ...extraTargets])].slice(0, 8);
-              if (mergedTargets.length !== targetFiles.length) {
-                targetFiles = mergedTargets;
-                activeFilesContext = codeIndex
-                  ? buildTargetedFilesContext(REPO_ROOT, targetFiles, {
-                      index: codeIndex,
-                      queryText: queryForContext,
-                      maxTotalChars: 180_000,
-                      fullFileThreshold: 28_000,
-                      forceFullFiles: feedbackForcedFiles,
-                    }).text
-                  : readFilesContext(targetFiles, 220_000);
-              }
-            }
+            const mergedTargets = [...new Set([...planTargetFiles, ...targetFiles])].slice(0, 8);
+            targetFiles = mergedTargets;
+            const stageCForceFull = [...new Set([...planTargetFiles, ...feedbackForcedFiles])];
+            const stageCQuery = [
+              queryForContext,
+              planProposal.rootCause || "",
+              ...(planProposal.steps || []),
+            ]
+              .filter(Boolean)
+              .join("\n");
+            const activeFilesContext = codeIndex
+              ? buildTargetedFilesContext(REPO_ROOT, targetFiles, {
+                  index: codeIndex,
+                  queryText: stageCQuery,
+                  maxTotalChars: 280_000,
+                  fullFileThreshold: 90_000,
+                  forceFullFiles: stageCForceFull,
+                }).text
+              : readFilesContext(targetFiles, 280_000);
 
             // Stage B: Advisory Decision Model (`gemini-decision-1` via Decisions API v1beta)
             // Selects best approach, resolves design questions, scores risk, and calibrates channel.
@@ -1085,6 +1089,35 @@ async function solveIssue({
 
     if (plan.cannotSolveReason && plan.cannotSolveReason.trim().length > 0 && (!plan.edits || plan.edits.length === 0)) {
       lastCannotSolveReason = plan.cannotSolveReason.trim();
+      const mentionsOmittedContext =
+        /\b(slic(?:e|ed|er|ing)|omit(?:ted|ting)?|truncat(?:ed|ing)|verbatim lines|lines? \d+-\d+.*not provided|only provided .*lines)\b/i.test(
+          lastCannotSolveReason
+        );
+
+      // Self-heal: NEVER mark ai-blocked solely because a file was sliced/omitted!
+      // Pin the mentioned files into targetFiles + validationFeedback so the next attempt loads them in FULL.
+      if (mentionsOmittedContext && ((isPaidPhase && completedPaidAttempts + 1 < paidMaxAttempts) || !isPaidPhase)) {
+        const citedFiles = [
+          ...new Set(
+            (lastCannotSolveReason.match(/(?:Pluribus[A-Za-z0-9_]*|tools)\/[A-Za-z0-9_./-]+\.(?:lua|py|toc)/g) || []).filter(
+              (p) => isAllowedEditPath(p) && fs.existsSync(path.join(REPO_ROOT, p))
+            )
+          ),
+        ];
+        if (citedFiles.length > 0) {
+          targetFiles = [...new Set([...citedFiles, ...targetFiles])].slice(0, 8);
+        }
+        validationFeedback = `Previous attempt reported missing/sliced context (${lastCannotSolveReason}). The full verbatim contents of ${citedFiles.length > 0 ? citedFiles.join(", ") : "all target files"} are now loaded below — implement the exact search/replace fix.`;
+        if (isPaidPhase) {
+          completedPaidAttempts++;
+          console.warn(`[Paid Attempt ${completedPaidAttempts}/${paidMaxAttempts}] Self-healing sliced context -> retrying with FULL files.`);
+        } else {
+          completedFreeAttempts++;
+          console.warn(`[Free Attempt ${completedFreeAttempts}/${freeMaxAttempts}] Self-healing sliced context -> retrying with FULL files.`);
+        }
+        continue;
+      }
+
       if (isPaidPhase) {
         removeWipArtifacts(REPO_ROOT);
         await gh.removeLabel(issue.number, "status:ai-in-progress");
