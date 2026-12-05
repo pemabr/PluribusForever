@@ -1,49 +1,39 @@
 {
   "version": 1,
-  "pacificDay": "2026-12-04",
-  "updatedAt": "2026-12-05T03:38:44.759Z",
+  "pacificDay": "2026-12-05",
+  "updatedAt": "2026-12-05T08:56:42.273Z",
   "models": {
     "gemini-3.1-flash-lite": {
-      "requestsToday": 30,
-      "promptTokensToday": 1077112,
-      "outputTokensToday": 366587,
-      "thoughtTokensToday": 92619,
-      "totalTokensToday": 1536318,
+      "requestsToday": 0,
+      "promptTokensToday": 0,
+      "outputTokensToday": 0,
+      "thoughtTokensToday": 0,
+      "totalTokensToday": 0,
       "recentCalls": [],
       "cooldownUntil": 0,
-      "dailyExhausted": true,
+      "dailyExhausted": false,
       "observedDailyCap": null,
       "lastError": null
     },
     "gemini-4-hydrogen": {
-      "requestsToday": 2,
-      "promptTokensToday": 29510,
-      "outputTokensToday": 2522,
-      "thoughtTokensToday": 5733,
-      "totalTokensToday": 37765,
-      "recentCalls": [],
+      "requestsToday": 1,
+      "promptTokensToday": 5147,
+      "outputTokensToday": 1012,
+      "thoughtTokensToday": 2730,
+      "totalTokensToday": 8889,
+      "recentCalls": [
+        {
+          "ts": 1796460998045,
+          "tokens": 8889
+        }
+      ],
       "cooldownUntil": 0,
-      "dailyExhausted": true,
+      "dailyExhausted": false,
       "observedDailyCap": 2,
       "lastError": null
     }
   },
-  "paidModels": {
-    "gemini-4-neon": {
-      "requestsToday": 16,
-      "promptTokensToday": 967468,
-      "outputTokensToday": 21290,
-      "thoughtTokensToday": 105750,
-      "totalTokensToday": 1094508
-    },
-    "gemini-decision-1": {
-      "requestsToday": 8,
-      "promptTokensToday": 30127,
-      "outputTokensToday": 0,
-      "thoughtTokensToday": 0,
-      "totalTokensToday": 30127
-    }
-  },
+  "paidModels": {},
   "history": [
     {
       "pacificDay": "2026-12-03",
@@ -61,10 +51,27 @@
           "observedDailyCap": 2
         }
       }
+    },
+    {
+      "pacificDay": "2026-12-04",
+      "solvedIssues": 2,
+      "proactiveRuns": 0,
+      "models": {
+        "gemini-3.1-flash-lite": {
+          "requests": 30,
+          "tokens": 1536318,
+          "observedDailyCap": null
+        },
+        "gemini-4-hydrogen": {
+          "requests": 2,
+          "tokens": 37765,
+          "observedDailyCap": 2
+        }
+      }
     }
   ],
-  "runsToday": 17,
-  "solvedIssuesToday": 2,
+  "runsToday": 0,
+  "solvedIssuesToday": 0,
   "proactiveRunsToday": 0,
-  "auditCursor": 6
+  "auditCursor": 9
 }
