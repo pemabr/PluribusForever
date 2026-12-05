@@ -1,18 +1,22 @@
 {
   "version": 1,
   "pacificDay": "2026-12-05",
-  "updatedAt": "2026-12-05T13:27:02.394Z",
+  "updatedAt": "2026-12-05T13:44:53.894Z",
   "models": {
     "gemini-3.1-flash-lite": {
-      "requestsToday": 11,
-      "promptTokensToday": 437259,
-      "outputTokensToday": 241852,
-      "thoughtTokensToday": 42761,
-      "totalTokensToday": 721872,
+      "requestsToday": 16,
+      "promptTokensToday": 639155,
+      "outputTokensToday": 277166,
+      "thoughtTokensToday": 83594,
+      "totalTokensToday": 999915,
       "recentCalls": [
         {
-          "ts": 1796477222394,
-          "tokens": 540
+          "ts": 1796477891067,
+          "tokens": 60962
+        },
+        {
+          "ts": 1796477936892,
+          "tokens": 60193
         }
       ],
       "cooldownUntil": 0,
@@ -35,18 +39,18 @@
   },
   "paidModels": {
     "gemini-4-neon": {
-      "requestsToday": 5,
-      "promptTokensToday": 547198,
-      "outputTokensToday": 3221,
-      "thoughtTokensToday": 19784,
-      "totalTokensToday": 570203
+      "requestsToday": 7,
+      "promptTokensToday": 778032,
+      "outputTokensToday": 5592,
+      "thoughtTokensToday": 64219,
+      "totalTokensToday": 847843
     },
     "gemini-decision-1": {
-      "requestsToday": 2,
-      "promptTokensToday": 7120,
+      "requestsToday": 3,
+      "promptTokensToday": 10517,
       "outputTokensToday": 0,
       "thoughtTokensToday": 0,
-      "totalTokensToday": 7120
+      "totalTokensToday": 10517
     }
   },
   "history": [
@@ -85,8 +89,8 @@
       }
     }
   ],
-  "runsToday": 2,
-  "solvedIssuesToday": 1,
+  "runsToday": 3,
+  "solvedIssuesToday": 2,
   "proactiveRunsToday": 0,
   "auditCursor": 9
 }

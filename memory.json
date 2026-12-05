@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-05T13:26:42.204Z",
+  "updatedAt": "2026-12-05T13:44:53.897Z",
   "lessons": [
     {
       "id": "inv-lua51",
@@ -145,6 +145,29 @@
       "solutionPattern": "Restored the missing methods, global registration (_G.PluribusCompatibilityMatrix), and EOF module return in PluribusCore/CompatibilityMatrix.lua, including RegisterNamespace() and hardened CheckNamespaceIsolation() with",
       "issueNumber": 8,
       "updatedAt": "2026-12-05T13:26:39.430Z"
+    },
+    {
+      "id": "issue-3",
+      "kind": "solved_fix",
+      "addons": [
+        "PluribusRaid",
+        "PluribusHealer"
+      ],
+      "files": [
+        "PluribusRaid/Modules/HiveRaidTools.lua"
+      ],
+      "symbols": [
+        "ScanUnitHoTsAndMissingBuff",
+        "PluribusHealDecursive:CreateGridFrame",
+        "PluribusHealDecursive:UpdateAllTilesVisuals",
+        "PluribusHiveRaidTools:CreateMarkerBar",
+        "HiveHealBot"
+      ],
+      "summary": "Hardened PluribusRaid/Modules/HiveRaidTools.lua and PluribusHealer/Modules/HiveHealBot.lua against protected-action blocks (ADDON_ACTION_FORBIDDEN / ADDON_ACTION_BLOCKED) and 1.60.1 secret-value taint: synchronized expli",
+      "rootCause": "Hardened PluribusRaid/Modules/HiveRaidTools.lua and PluribusHealer/Modules/HiveHealBot.lua against protected-action blocks (ADDON_ACTION_FORBIDDEN / ADDON_ACTION_BLOCKED) and 1.60.1 secret-value taint: synchronized expli",
+      "solutionPattern": "Hardened PluribusRaid/Modules/HiveRaidTools.lua and PluribusHealer/Modules/HiveHealBot.lua against protected-action blocks (ADDON_ACTION_FORBIDDEN / ADDON_ACTION_BLOCKED) and 1.60.1 secret-value taint: synchronized expli",
+      "issueNumber": 3,
+      "updatedAt": "2026-12-05T13:44:51.075Z"
     }
   ],
   "auditedFiles": {
@@ -165,9 +188,9 @@
     }
   },
   "stats": {
-    "totalTokensSavedEstimate": 1573933,
-    "fileLocateCallsSkipped": 7,
+    "totalTokensSavedEstimate": 1853490,
+    "fileLocateCallsSkipped": 8,
     "unchangedFilesSkipped": 0,
-    "lessonsRecorded": 3
+    "lessonsRecorded": 4
   }
 }
