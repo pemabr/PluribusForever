@@ -1,39 +1,59 @@
 {
   "version": 1,
   "pacificDay": "2026-12-05",
-  "updatedAt": "2026-12-05T08:56:42.273Z",
+  "updatedAt": "2026-12-05T09:03:18.607Z",
   "models": {
     "gemini-3.1-flash-lite": {
-      "requestsToday": 0,
-      "promptTokensToday": 0,
-      "outputTokensToday": 0,
-      "thoughtTokensToday": 0,
-      "totalTokensToday": 0,
-      "recentCalls": [],
+      "requestsToday": 5,
+      "promptTokensToday": 217977,
+      "outputTokensToday": 134531,
+      "thoughtTokensToday": 12848,
+      "totalTokensToday": 365356,
+      "recentCalls": [
+        {
+          "ts": 1796461330047,
+          "tokens": 79082
+        }
+      ],
       "cooldownUntil": 0,
       "dailyExhausted": false,
       "observedDailyCap": null,
       "lastError": null
     },
     "gemini-4-hydrogen": {
-      "requestsToday": 1,
-      "promptTokensToday": 5147,
-      "outputTokensToday": 1012,
-      "thoughtTokensToday": 2730,
-      "totalTokensToday": 8889,
+      "requestsToday": 2,
+      "promptTokensToday": 38429,
+      "outputTokensToday": 1218,
+      "thoughtTokensToday": 3154,
+      "totalTokensToday": 42801,
       "recentCalls": [
         {
-          "ts": 1796460998045,
-          "tokens": 8889
+          "ts": 1796461074088,
+          "tokens": 33912
         }
       ],
       "cooldownUntil": 0,
-      "dailyExhausted": false,
+      "dailyExhausted": true,
       "observedDailyCap": 2,
       "lastError": null
     }
   },
-  "paidModels": {},
+  "paidModels": {
+    "gemini-4-neon": {
+      "requestsToday": 3,
+      "promptTokensToday": 328655,
+      "outputTokensToday": 1607,
+      "thoughtTokensToday": 5431,
+      "totalTokensToday": 335693
+    },
+    "gemini-decision-1": {
+      "requestsToday": 1,
+      "promptTokensToday": 3194,
+      "outputTokensToday": 0,
+      "thoughtTokensToday": 0,
+      "totalTokensToday": 3194
+    }
+  },
   "history": [
     {
       "pacificDay": "2026-12-03",
@@ -70,7 +90,7 @@
       }
     }
   ],
-  "runsToday": 0,
+  "runsToday": 1,
   "solvedIssuesToday": 0,
   "proactiveRunsToday": 0,
   "auditCursor": 9

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-05T08:56:42.276Z",
+  "updatedAt": "2026-12-05T09:03:18.609Z",
   "lessons": [
     {
       "id": "inv-lua51",
@@ -142,8 +142,8 @@
     }
   },
   "stats": {
-    "totalTokensSavedEstimate": 1300494,
-    "fileLocateCallsSkipped": 6,
+    "totalTokensSavedEstimate": 1464974,
+    "fileLocateCallsSkipped": 7,
     "unchangedFilesSkipped": 0,
     "lessonsRecorded": 2
   }
