@@ -10,7 +10,6 @@ PluribusHiveRaidTools = {
 	worldPinButtons = {},
 	worldPinsExpanded = true,
 	forceShowBar = false,
-	_pendingBarUpdate = false,
 	pullDuration = 10,
 	pullEndTime = 0,
 	pullLastTick = 0,
