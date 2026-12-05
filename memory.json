@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-05T09:03:18.609Z",
+  "updatedAt": "2026-12-05T13:26:42.204Z",
   "lessons": [
     {
       "id": "inv-lua51",
@@ -122,6 +122,29 @@
       "solutionPattern": "Implement CompatibilityMatrix:CheckNamespaceIsolation() to satisfy test requirements and harden namespace isolation, ensuring all-caps global namespace safety and allowed globals validation.",
       "issueNumber": 7,
       "updatedAt": "2026-12-04T19:36:47.987Z"
+    },
+    {
+      "id": "issue-8",
+      "kind": "solved_fix",
+      "addons": [
+        "PluribusDB",
+        "PluribusCore"
+      ],
+      "files": [
+        "PluribusCore/CompatibilityMatrix.lua"
+      ],
+      "symbols": [
+        "PluribusCore",
+        "HiveHealBot",
+        "PluribusDB",
+        "IsUnitInHealRange",
+        "PluribusHealDecursive:IsUnitInHealRange"
+      ],
+      "summary": "Restored the missing methods, global registration (_G.PluribusCompatibilityMatrix), and EOF module return in PluribusCore/CompatibilityMatrix.lua, including RegisterNamespace() and hardened CheckNamespaceIsolation() with",
+      "rootCause": "Restored the missing methods, global registration (_G.PluribusCompatibilityMatrix), and EOF module return in PluribusCore/CompatibilityMatrix.lua, including RegisterNamespace() and hardened CheckNamespaceIsolation() with",
+      "solutionPattern": "Restored the missing methods, global registration (_G.PluribusCompatibilityMatrix), and EOF module return in PluribusCore/CompatibilityMatrix.lua, including RegisterNamespace() and hardened CheckNamespaceIsolation() with",
+      "issueNumber": 8,
+      "updatedAt": "2026-12-05T13:26:39.430Z"
     }
   ],
   "auditedFiles": {
@@ -142,9 +165,9 @@
     }
   },
   "stats": {
-    "totalTokensSavedEstimate": 1464974,
+    "totalTokensSavedEstimate": 1573933,
     "fileLocateCallsSkipped": 7,
     "unchangedFilesSkipped": 0,
-    "lessonsRecorded": 2
+    "lessonsRecorded": 3
   }
 }
