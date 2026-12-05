@@ -69,7 +69,6 @@ local CompatibilityMatrix = {
 		PluribusPerformanceProfiler = true,
 		PluribusPerformanceOptimizer = true,
 		PluribusCompatibilityMatrix = true,
-		PluribusIntegrationTest = true,
 		PluribusOfficerDashboard = true,
 		-- Core UI & Hive infrastructure
 		PluribusUIFramework = true,
@@ -135,7 +134,6 @@ local CompatibilityMatrix = {
 	incompatibilities = {}, -- {addonName = {incompatibleWith = "reason"}}
 	testResults = {}, -- {testName = {passed = bool, details = ""}}
 }
-
 
 
 
